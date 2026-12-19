@@ -1,10 +1,10 @@
-# Net-monit V12.4 — Live Demo: how to use it, present it and publish it
+# Net-monit V12.6 — Live Demo: how to use it, present it and publish it
 
-The demo is a static website (no server, no database). It runs the **real V12.4 pages** with simulated data inside your browser. Nothing is sent anywhere. Pressing **Reset demo** (bottom bar) clears everything you changed.
+The demo is a static website (no server, no database). It runs the **real V12.6 pages** with simulated data inside your browser. Nothing is sent anywhere. Pressing **Reset demo** (bottom bar) clears everything you changed.
 
 ## 1. Try it
 - **Online:** `https://<your-github-user>.github.io/<repo>/` → landing page → **Open the live demo**.
-- **On your PC:** extract the package, open Command Prompt in the `docs` folder and run `python -m http.server 5051`, then open `http://localhost:5051/`. (Port 5051 is the demo's preview port; V12.4 itself is 5050.) Opening the files by double-click does **not** work: browsers block the data files.
+- **On your PC:** extract the package, open Command Prompt in the `docs` folder and run `python -m http.server 5051`, then open `http://localhost:5051/`. (Port 5051 is the demo's preview port; V12.6 itself is 5050.) Opening the files by double-click does **not** work: browsers block the data files.
 
 ## 2. The bottom bar (every demo page)
 | Control | What it does |
@@ -20,8 +20,8 @@ Dashboard tour · Make an alert fire · Add a device · Refused threshold values
 ## 4. Traffic Analyzer in the demo (what is real, what is simulated)
 | Part | In the demo |
 |---|---|
-| Page, buttons, tabs, lists, graph, detail panel, notification log, sounds | **Real V12.4 code** |
-| The opening analysis (hosts, services, programs, countries, 400 connections, history) | **Real V12.4 engine output** from a synthetic 30,465-packet office capture (generated, no real company data) |
+| Page, buttons, tabs, lists, graph, detail panel, notification log, sounds | **Real V12.6 code** |
+| The opening analysis (hosts, services, programs, countries, 400 connections, history) | **Real V12.6 engine output** from a synthetic 31,248-packet office capture (generated, no real company data) |
 | Live capture after you press Start | **Simulated** traffic (rates vary, bursts every ~47 s) spread over the same hosts |
 | Capture file | The name is checked, then the same analysis opens; the real app reads your file's content |
 | NetFlow | Simulated collector; no router needed |

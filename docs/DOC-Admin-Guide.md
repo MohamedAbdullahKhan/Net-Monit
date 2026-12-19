@@ -1,4 +1,4 @@
-# Net-monit V12.4 — Admin Guide
+# Net-monit V12.10 — Admin Guide
 
 This guide covers day-to-day administration: configuring alerts, adding monitored devices/services, managing users, and using the Admin panel. For installation, see the Setup Guide. For a plain end-user walkthrough of the dashboard, see the User Guide.
 
@@ -172,13 +172,13 @@ Every monitor has a **Type** (what it is: Network device, Router, **Switch**, **
 
 ---
 
-# V12.x additions (V12.4)
+# V12.x additions (V12.6)
 
 ## Roles
 - **Admin:** everything, including **Traffic**, Admin panel, Settings, License.
 - **Viewer:** dashboard only; host addresses are masked; Traffic is hidden and its API answers 403 (it shows addresses and host names).
 
-## Port policy (V12.4)
+## Port policy (V12.6)
 - Default **5050**. Never use a port of 49152 or higher: Windows uses that range for outgoing connections and Hyper-V/WSL/Docker reserve blocks inside it, which can make the service start and stop at once.
 - Net-monit checks the port at start: an *excluded* range is skipped automatically (next free port is used and written to `data\active_port.txt`); a port in the dynamic range only logs a warning.
 - Change the port: stop the service → `config.yaml` → `server: port: N` → start → open the firewall for N. Update bookmarks and any NetFlow/monitoring links.
@@ -200,4 +200,4 @@ Stop the service, copy `data\` (database `monitor.db`, `traffic\` captures), `co
 `logs\service.log` (service), `data\active_port.txt` (port really in use), **About** (version, patches, port). If the dashboard does not open: services.msc → status; then the log; then the A5 checklist in the Complete Setup Guide.
 
 ## Upgrade from V11.x (patch 08) or V12.0/V12.1
-Use the package **Net-monit-V11.8-to-V12.4-Upgrade**. It keeps data, config, license, service name and **port**, backs up everything it replaces, restarts the service, checks the dashboard on the same port and rolls back automatically if it does not answer. Details: `DOC-Patching-Guide.md`.
+Use the package **Net-monit-V11.8-to-V12.6-Upgrade**. It keeps data, config, license, service name and **port**, backs up everything it replaces, restarts the service, checks the dashboard on the same port and rolls back automatically if it does not answer. Details: `DOC-Patching-Guide.md`.

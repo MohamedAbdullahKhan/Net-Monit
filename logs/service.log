@@ -1,0 +1,18 @@
+2026-12-11 07:55:35,376 WARNING monitor.checkers.speedtest: speed test: Cloudflare refused the preflight download with every Referer (last HTTP 429, Retry-After 3172.0)
+2026-12-11 07:55:35,377 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer https://example.test/x
+2026-12-11 07:55:35,378 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer http://localhost:5050/speedtest
+2026-12-11 07:55:38,084 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer (none)
+2026-12-11 07:55:41,088 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer https://speed.cloudflare.com/
+2026-12-11 07:55:42,591 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer http://localhost:5050/speedtest
+2026-12-11 07:55:44,093 WARNING monitor.checkers.speedtest: speed test: Cloudflare refused the preflight download with every Referer (last HTTP 429, Retry-After 3172.0)
+2026-12-11 07:55:45,596 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer http://localhost:5050/speedtest
+2026-12-11 07:55:47,102 WARNING monitor.checkers.speedtest: speedtest.engine 'banana' not recognised (use auto or builtin); using builtin
+2026-12-16 07:50:18,543 WARNING monitor.checkers.speedtest: speed test: Cloudflare refused the preflight download with every Referer (last HTTP 429, Retry-After 3172.0)
+2026-12-16 07:50:18,545 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer https://example.test/x
+2026-12-16 07:50:18,546 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer http://localhost:5050/speedtest
+2026-12-16 07:50:21,253 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer (none)
+2026-12-16 07:50:24,260 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer https://speed.cloudflare.com/
+2026-12-16 07:50:25,763 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer http://localhost:5050/speedtest
+2026-12-16 07:50:27,267 WARNING monitor.checkers.speedtest: speed test: Cloudflare refused the preflight download with every Referer (last HTTP 429, Retry-After 3172.0)
+2026-12-16 07:50:28,769 INFO monitor.checkers.speedtest: speed test: Cloudflare accepts downloads with Referer http://localhost:5050/speedtest
+2026-12-16 07:50:30,274 WARNING monitor.checkers.speedtest: speedtest.engine 'banana' not recognised (use auto or builtin); using builtin

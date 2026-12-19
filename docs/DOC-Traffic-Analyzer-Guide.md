@@ -1,4 +1,4 @@
-# Traffic Analyzer: user guide (Net-monit V12.4)
+# Traffic Analyzer: user guide (Net-monit V12.10)
 
 The Traffic Analyzer answers one question: **what is using my network right now?** It watches the traffic of a network card (or reads a capture file, or listens to your routers) and shows every connection, who it goes to, which service and program it belongs to, and which country it ends in.
 

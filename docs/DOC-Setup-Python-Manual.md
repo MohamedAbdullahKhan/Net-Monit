@@ -1,4 +1,4 @@
-# Net-monit V12.4 — Python setup (run it yourself, step by step)
+# Net-monit V12.10 — Python setup (run it yourself, step by step)
 
 Use this when you do not want the Windows installer, when you are on Linux or macOS for a test, or when you are developing. Net-monit then runs in a terminal window; closing the window stops it. To keep it running all the time, see "Run it as a service" at the end.
 
@@ -18,8 +18,8 @@ If you get an error or an old version, install Python from python.org (Windows: 
 ## 2. Open a terminal in the project folder
 Extract the zip (or clone the repository), then:
 ```
-cd path\to\Net-monit-V12.4          (Windows)
-cd path/to/Net-monit-V12.4          (Linux / macOS)
+cd path\to\Net-monit-V12.6          (Windows)
+cd path/to/Net-monit-V12.6          (Linux / macOS)
 ```
 You should see `app.py` and `requirements.txt` when you list the folder.
 
@@ -75,7 +75,7 @@ Press **Ctrl+C** in the terminal.
 
 ## Run it as a service (stays on after you log out)
 - **Windows:** open Command Prompt **as administrator** in the folder, with the venv activated, and run `python install_service.py install`. Then `python install_service.py status`.
-- **Linux:** `sudo bash setup.sh` installs it as a systemd service (`netmonit-v124`) and starts it.
+- **Linux:** `sudo bash setup.sh` installs it as a systemd service (`netmonit-v1210`) and starts it.
 
 ## Common problems
 | What you see | What to do |
