@@ -57,7 +57,7 @@ let resizeStartX = 0;
 let resizeStartY = 0;
 let resizeOrigW  = 1;
 let resizeOrigH  = 1;
-const RESIZE_COL_PX = 240; // approximate column width in px
+const TILE_MIN_W = 200, TILE_MIN_H = 130;   // V12.10 smallest free size
 
 /* ================================================================
    Utility
@@ -147,6 +147,8 @@ async function refresh(retryCount = 0) {
     const btnEdit = document.getElementById('btn-edit-layout');
     const btnAdd  = document.getElementById('btn-add-tile');
     if (btnEdit) btnEdit.style.display = canEditLayout ? '' : 'none';
+    const btnAuto = document.getElementById('btn-auto-order');
+    if (btnAuto) btnAuto.style.display = canEditLayout ? '' : 'none';
     if (btnAdd)  btnAdd.style.display  = !!currentRole ? '' : 'none';
 
     applyViewPrefs(serverViewType, serverGridCols);
@@ -405,6 +407,8 @@ function buildServerTiles(devices) {
       size:     d.tile_size || 'normal',
       grid_w:   d.tile_grid_w || 1,
       grid_h:   d.tile_grid_h || 1,
+      w_px:     d.tile_w_px || null,
+      h_px:     d.tile_h_px || null,
     };
   });
   return map;
@@ -481,14 +485,16 @@ function applyViewPrefs(viewType, cols) {
 
   // Apply columns CSS variable
   if (isGrid) {
+    // V12.10: the column count sets the width of a "1x" tile; every tile may still be any size (see applyTileSpan).
     if (cols && cols > 0) {
-      grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      grid.style.setProperty('--unit-w', `calc((100% - ${(cols - 1) * 14}px) / ${cols})`);
     } else {
-      grid.style.gridTemplateColumns = '';
+      grid.style.removeProperty('--unit-w');
     }
   } else {
-    grid.style.gridTemplateColumns = '';
+    grid.style.removeProperty('--unit-w');
   }
+  grid.style.gridTemplateColumns = '';
 
   // Highlight active density button
   document.querySelectorAll('[data-cols]').forEach(btn => {
@@ -537,6 +543,7 @@ function toggleEditMode() {
 
 function enterEditMode() {
   editMode = true;
+  resetSaveLayoutBtn();
   // Deep copy server tiles as the starting point for staging
   stagedTiles = JSON.parse(JSON.stringify(serverTiles));
   stagedView  = null;
@@ -560,6 +567,7 @@ function enterEditMode() {
 
 function cancelEditMode() {
   editMode    = false;
+  resetSaveLayoutBtn();
   stagedTiles = {};
   stagedView  = null;
   stagedCols  = null;
@@ -580,49 +588,67 @@ function cancelEditMode() {
   renderDevices(allDevices, false);
 }
 
+/* V14.0: the Save button used to be set to disabled + "Saving…" and was only re-enabled when the save FAILED. After a successful
+   save the banner was merely hidden, so the NEXT Edit Layout session opened with a dead "Saving…" button (and a request that never
+   answered left it stuck forever). The button is now reset every time edit mode opens or closes and in a finally block, the request
+   has a 25 s timeout, and a second click while saving is ignored. */
+let _layoutSaving = false;
+function resetSaveLayoutBtn() {
+  const btn = document.getElementById('btn-save-layout');
+  if (btn) { btn.disabled = false; btn.textContent = 'Save Layout'; }
+}
 async function saveLayout() {
+  if (_layoutSaving) return;
+  _layoutSaving = true;
   const btn = document.getElementById('btn-save-layout');
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
-
-  // Build tiles list from staged state in current DOM order
-  const grid = document.getElementById('device-grid');
-  const cards = grid ? grid.querySelectorAll('.device-card[data-id]') : [];
-  const tiles = [];
-  let pos = 0;
-  cards.forEach(card => {
-    const did = card.dataset.id;
-    const st  = stagedTiles[did] || serverTiles[did] || {};
-    const colSpan = parseInt(card.style.getPropertyValue('--tile-w') || st.grid_w || 1);
-    const rowSpan = parseInt(card.style.getPropertyValue('--tile-h') || st.grid_h || 1);
-    tiles.push({
-      device_id: did,
-      position:  pos++,
-      hidden:    !!st.hidden,
-      size:      st.size || 'normal',
-      grid_w:    colSpan,
-      grid_h:    rowSpan,
-    });
-  });
-
+  let saved = false;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 25000);
   try {
+    // Build tiles list from staged state in current DOM order
+    const grid = document.getElementById('device-grid');
+    const cards = grid ? grid.querySelectorAll('.device-card[data-id]') : [];
+    const tiles = [];
+    let pos = 0;
+    cards.forEach(card => {
+      const did = card.dataset.id;
+      const st  = stagedTiles[did] || serverTiles[did] || {};
+      const colSpan = parseInt(card.style.getPropertyValue('--tile-w') || st.grid_w || 1);
+      const rowSpan = parseInt(card.style.getPropertyValue('--tile-h') || st.grid_h || 1);
+      tiles.push({
+        device_id: did,
+        position:  pos++,
+        hidden:    !!st.hidden,
+        size:      st.size || 'normal',
+        grid_w:    colSpan,
+        grid_h:    rowSpan,
+        w_px:      (st.size === 'custom' && st.w_px) ? Math.round(st.w_px) : null,
+        h_px:      (st.size === 'custom' && st.h_px) ? Math.round(st.h_px) : null,
+      });
+    });
     const body = { tiles };
     if (stagedView  !== null) body.view_type  = stagedView;
     if (stagedCols  !== null) body.grid_cols  = stagedCols;
 
-    const res = await apiFetch('/api/dashboard/layout', { method: 'POST', body: JSON.stringify(body) });
+    const res = await apiFetch('/api/dashboard/layout', { method: 'POST', body: JSON.stringify(body), signal: ctl.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
+    saved = true;
     showToast('Layout saved!', 'success');
-
-    // Sync server state and exit edit mode
     if (stagedView  !== null) serverViewType = stagedView;
     if (stagedCols  !== null) serverGridCols = stagedCols;
-    // Trigger a fresh status poll to pick up the new server layout
-    editMode = false;
-    await refresh();
-    cancelEditMode(); // cleans up UI state
   } catch (err) {
-    showToast('Save failed: ' + err.message, 'error');
-    if (btn) { btn.disabled = false; btn.textContent = 'Save Layout'; }
+    showToast('Save failed: ' + (err && err.name === 'AbortError' ? 'the server did not answer within 25 s' : (err && err.message || err)), 'error');
+  } finally {
+    clearTimeout(timer);
+    _layoutSaving = false;
+    resetSaveLayoutBtn();                       // ALWAYS leave the button usable for the next edit session
+  }
+  if (saved) {
+    // pick up the new server layout, then leave edit mode; a failing refresh must never keep the editor stuck
+    editMode = false;
+    try { await refresh(); } catch (_) { /* the 5 s poll will catch up */ }
+    cancelEditMode();
   }
 }
 
@@ -651,24 +677,22 @@ const SIZE_LABELS = { normal:'1×1', wide:'2×1', tall:'1×2', large:'2×2', cus
 const SIZE_W = { normal:1, wide:2, tall:1, large:2, custom:1 };
 const SIZE_H = { normal:1, wide:1, tall:2, large:2, custom:1 };
 
-function applyTileSpan(card, size, grid_w, grid_h) {
-  // Remove all preset classes first
+function applyTileSpan(card, size, grid_w, grid_h, w_px, h_px) {
+  // V12.10: tiles are FREE-SIZED. A preset uses a size class; "custom" uses an exact pixel width and height (w_px / h_px).
+  // Old saved layouts that only know grid spans keep working (the span count is multiplied by the column width in CSS).
   card.classList.remove('tile-normal','tile-wide','tile-tall','tile-large');
+  card.style.gridColumn = ''; card.style.gridRow = '';
+  card.style.width = ''; card.style.height = '';
   const preset = ['normal','wide','tall','large'].includes(size) ? size : null;
-  if (preset && preset !== 'custom') {
+  if (preset) {
     card.classList.add('tile-' + preset);
-    card.style.gridColumn = '';
-    card.style.gridRow    = '';
-  } else {
-    // Custom: apply inline grid spans
-    const w = grid_w || 1;
-    const h = grid_h || 1;
-    card.style.gridColumn = `span ${w}`;
-    card.style.gridRow    = `span ${h}`;
+  } else if (w_px || h_px) {
+    if (w_px) card.style.width  = Math.round(w_px) + 'px';
+    if (h_px) card.style.height = Math.round(h_px) + 'px';
   }
-  // Store for later read during saveLayout
   card.style.setProperty('--tile-w', (SIZE_W[size] || grid_w || 1).toString());
   card.style.setProperty('--tile-h', (SIZE_H[size] || grid_h || 1).toString());
+  if (card.isConnected) requestAnimationFrame(() => fitMetricGrid(card.querySelector('.metric-grid')));
 }
 
 /* ================================================================
@@ -738,16 +762,121 @@ function updateCategoryTabs(devices) {
   syncTabActive();
 }
 
+
+/* V12.8: automatic tile order = fewest metric cells first, then name. */
+function metricCellCount(device) {
+  try { return (buildMetricsHTML(device).match(/class="metric-cell"/g) || []).length; } catch (e) { return 0; }
+}
+function autoSortDevices(devices) {
+  const n = new Map(devices.map(d => [d.device_id, metricCellCount(d)]));
+  return [...devices].sort((a, b) => (n.get(a.device_id) - n.get(b.device_id)) ||
+                                     String(a.name || a.device_id).localeCompare(String(b.name || b.device_id)));
+}
+async function autoOrderTiles() {
+  if (!confirm('Re-order all tiles automatically (fewest metrics first, then by name)? This replaces your saved tile order. You can drag tiles again afterwards with Edit Layout.')) return;
+  const ids = autoSortDevices(allDevices).map(d => d.device_id);
+  const r = await fetch('/api/tiles/order', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ device_ids: ids }) });
+  if (r.ok) { showToast && showToast('Tiles re-ordered', 'success'); refresh(); } else { showToast && showToast('Could not save the order', 'error'); }
+}
+
+/* V13.0: metric cells are laid out by MEASURING the real content (V12.9/V12.10 guessed row heights, so cells with a 2-line
+   "X GB free of Y GB" note overflowed, overlapped their neighbours and made a scrollbar).
+   For every density level (normal -> compact -> inline) and every column count the grid is laid out for real, the tallest
+   cell is read back, and the roomiest combination that fits the tile (no clipped value, no scrollbar) wins.
+   Free-size tile: wide -> more columns / fewer rows, narrow -> fewer columns, tall -> rows get the extra height. */
+const MC_GAP = 6, MC_MAX_W = 300, MC_MAX_ROW = 120, MC_RATIO = 2.2;
+const MC_LEVELS = ['', 'mc-d1', 'mc-d2', 'mc-d3'];   // normal, compact, inline value+label with a 1-line note, inline value+label only
+function _mcMeasure(grid, cols, lv) {
+  grid.classList.remove('mc-d1', 'mc-d2', 'mc-d3');
+  if (MC_LEVELS[lv]) grid.classList.add(MC_LEVELS[lv]);
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, ${MC_MAX_W}px))`;
+  grid.style.gridTemplateRows = 'none';
+  grid.style.gridAutoRows = 'auto';
+  grid.style.alignContent = 'start';
+  let rowH = 0, clipped = false, noteH = 0;
+  grid.querySelectorAll(':scope > .metric-cell').forEach(c => {
+    rowH = Math.max(rowH, c.offsetHeight);
+    const v = c.querySelector('.metric-value');
+    if (v && v.scrollWidth > v.clientWidth + 1) clipped = true;       // a value that is cut off ("99.6…") is never acceptable
+  });
+  grid.querySelectorAll(':scope > .metric-note').forEach(n => { noteH += n.offsetHeight + MC_GAP; });
+  return { rowH, noteH, clipped };
+}
+function fitMetricGrid(grid) {
+  if (!grid || !grid.isConnected) return;
+  const card = grid.closest('.device-card');
+  if (!card || !(card.parentElement && /dash-grid/.test(card.parentElement.className))) return;
+  const cells = grid.querySelectorAll(':scope > .metric-cell').length;
+  if (!cells) return;
+  // A tile has a FIXED height when it was drag-resized or is a tall/large preset; otherwise its height follows the content.
+  const fixed = !!card.style.height || card.classList.contains('tile-tall') || card.classList.contains('tile-large');
+  const w = grid.clientWidth, h = fixed ? grid.clientHeight : 0;
+  if (w < 40 || (fixed && h < 30)) return;
+  const sig = [w, h, cells, grid.textContent.length].join('|');
+  if (grid.dataset.sig === sig) return;                               // nothing changed -> no re-layout (also stops observer loops)
+  grid.dataset.sig = sig;
+
+  const hasSub = !!grid.querySelector('.metric-sub');
+  const minWs = [hasSub ? 112 : 92, hasSub ? 98 : 84, hasSub ? 112 : 84, 80];
+  const levels = fixed ? [0, 1, 2, 3] : [0];
+  let pick = null, fallback = null;
+  for (const lv of levels) {
+    const maxCols = Math.max(1, Math.min(cells, Math.floor((w + MC_GAP) / (minWs[lv] + MC_GAP))));
+    let bestFit = null;
+    for (let c = 1; c <= maxCols; c++) {
+      const m = _mcMeasure(grid, c, lv);
+      const rows = Math.ceil(cells / c), empties = rows * c - cells;
+      const total = rows * m.rowH + (rows - 1) * MC_GAP + m.noteH;
+      const cw = Math.min(MC_MAX_W, (w - (c - 1) * MC_GAP) / c);
+      const cand = { lv, c, rows, rowH: m.rowH, noteH: m.noteH, total };
+      if (!m.clipped && (!fixed || total <= h + 0.5)) {
+        const track = fixed ? Math.min(MC_MAX_ROW, (h - m.noteH - (rows - 1) * MC_GAP) / rows) : m.rowH;
+        cand.score = fixed
+          ? empties * 6 + Math.abs(Math.log((cw / Math.max(track, 1)) / MC_RATIO)) * 8 + (1 - Math.min(1, (c * cw) / w)) * 4
+          : rows * 10 + empties * 6 + (1 - Math.min(1, (c * cw) / w)) * 6;
+        if (!bestFit || cand.score < bestFit.score) bestFit = cand;
+      }
+      if (!m.clipped && (!fallback || total < fallback.total)) fallback = cand;   // least-bad choice if nothing fits
+    }
+    if (bestFit) { pick = bestFit; break; }                           // most readable level that fits wins
+  }
+  const fits = !!pick;
+  if (!pick) pick = fallback || { lv: levels[levels.length - 1], c: 1, rows: cells, rowH: 0, noteH: 0, total: 0 };
+  const m = _mcMeasure(grid, pick.c, pick.lv);                        // leave the DOM in the chosen state
+  const rows = Math.ceil(cells / pick.c);
+  grid.style.gridTemplateColumns = `repeat(${pick.c}, minmax(0, ${MC_MAX_W}px))`;
+  if (fixed) {
+    const track = fits ? Math.max(m.rowH, Math.min(MC_MAX_ROW, Math.floor((h - m.noteH - (rows - 1) * MC_GAP) / rows))) : m.rowH;
+    grid.style.gridTemplateRows = `repeat(${rows}, ${track}px)`;
+    grid.style.gridAutoRows = 'auto';
+    grid.style.alignContent = fits ? 'center' : 'start';              // a compact block sits in the middle of a big tile; if nothing fits it scrolls from the top
+  } else {
+    grid.style.gridTemplateRows = 'none';
+    grid.style.gridAutoRows = `minmax(${m.rowH}px, auto)`;
+    grid.style.alignContent = 'start';
+  }
+}
+let _mcObserver = null;
+function observeMetricGrids() {
+  if (typeof ResizeObserver === 'undefined') return;
+  if (!_mcObserver) _mcObserver = new ResizeObserver(entries => entries.forEach(e => fitMetricGrid(e.target)));
+  document.querySelectorAll('.device-card .metric-grid').forEach(g => { if (!g.dataset.mcObs) { g.dataset.mcObs = '1'; _mcObserver.observe(g); } fitMetricGrid(g); });
+}
+
 function renderDevices(devices, forceShowHidden = false) {
   const grid = document.getElementById('device-grid');
   const empty = document.getElementById('empty-state');
   const note  = document.getElementById('hidden-tiles-note');
   if (!grid) return;
 
-  // Sort by tile_position
+  // V12.8: until somebody saves a layout (Edit Layout) tiles are ordered by how many metric cells they show, FEWEST first,
+  // then by name, so small tiles are not mixed between tall ones. A saved layout (tile_position) always wins.
+  const hasSavedLayout = devices.some(d => (d.tile_position || 0) > 0);
   const sorted = _customOrder
     ? [...devices].sort((a, b) => _customOrder.indexOf(a.device_id) - _customOrder.indexOf(b.device_id))   // custom view: its own priority order
-    : [...devices].sort((a, b) => (a.tile_position || 0) - (b.tile_position || 0));
+    : hasSavedLayout
+      ? [...devices].sort((a, b) => (a.tile_position || 0) - (b.tile_position || 0))
+      : autoSortDevices(devices);
 
   const visible  = sorted.filter(d => !d.tile_hidden);
   const hidden   = sorted.filter(d => !!d.tile_hidden);
@@ -789,7 +918,7 @@ function renderDevices(devices, forceShowHidden = false) {
       updateTileCard(card, device);
     }
     // Apply size
-    applyTileSpan(card, st.size, st.grid_w, st.grid_h);
+    applyTileSpan(card, st.size, st.grid_w, st.grid_h, st.w_px, st.h_px);
     // Visual: dim hidden tiles in edit mode
     card.style.opacity = (editMode && st.hidden) ? '0.42' : '';
     // Re-apply size presets active state
@@ -801,6 +930,7 @@ function renderDevices(devices, forceShowHidden = false) {
     const want = showList.map(d => d.device_id), have = [...grid.querySelectorAll('.device-card[data-id]')].map(c => c.dataset.id);
     if (want.join('|') !== have.join('|')) want.forEach(id => { const c = grid.querySelector('.device-card[data-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]'); if (c) grid.appendChild(c); });
   }
+  observeMetricGrids();
 }
 
 function buildTileCard(device) {
@@ -824,7 +954,7 @@ function updateTileCard(card, device) {
 
   if (statusSel) { statusSel.className = `status-label ${device.status}`; statusSel.textContent = statusLabel(device.status); }
   if (dotSel)    { dotSel.className = `dot ${device.status} pulse`; }
-  if (metricSel) metricSel.innerHTML = buildMetricsHTML(device);
+  if (metricSel) { metricSel.innerHTML = buildMetricsHTML(device); fitMetricGrid(metricSel); }
   if (errorSel)  { errorSel.textContent = device.last_error || ''; errorSel.style.display = device.last_error ? '' : 'none'; }
   if (footSel)   footSel.innerHTML  = buildFootHTML(device);
 
@@ -879,23 +1009,39 @@ function tileInnerHTML(device) {
 
 function buildMetricsHTML(device) {
   const m = device.metrics || {};
+  const num = v => (typeof v === 'number' && isFinite(v));
+  // V12.7: every drive gets its own cell (was: one "Disk" number = the fullest drive), bandwidth is shown, and nothing is
+  // drawn for a metric that was not measured (no fake 0).
+  const disks = Array.isArray(m.disks) ? m.disks.filter(d => num(d.used_pct)) : [];
   const pairs = [
-    ['CPU',      m.cpu_pct     != null ? m.cpu_pct.toFixed(1) + '%' : null],
-    ['Memory',   m.memory_pct  != null ? m.memory_pct.toFixed(1) + '%' : null],
-    ['Disk',     m.disk_pct    != null ? m.disk_pct.toFixed(1) + '%' : null],
-    ['Latency',  m.latency_ms  != null ? m.latency_ms.toFixed(1) + ' ms' : null],
-    ['Loss',     m.packet_loss_pct != null ? m.packet_loss_pct.toFixed(1) + '%' : null],
-    ['Uptime',   m.uptime_days != null ? m.uptime_days.toFixed(1) + 'd' : null],
-    ['Free',     m.free_gb     != null ? m.free_gb.toFixed(1) + ' GB' : null],
-    // V8.2 fix: url-method devices report these fields (see url_check.py)
-    // but nothing here recognised them, so every Sites Monitor tile showed
-    // "No metrics collected yet" forever even though the values were
-    // already being recorded server-side.
-    ['Response', m.response_ms   != null ? m.response_ms.toFixed(0) + ' ms' : null],
+    ['CPU',      num(m.cpu_pct)     ? m.cpu_pct.toFixed(1) + '%' : null],
+    ['Memory',   num(m.memory_pct)  ? m.memory_pct.toFixed(1) + '%' : null],
+  ];
+  // V12.9: a disk cell shows used %, and (as a 3rd line) capacity + free, e.g. "46.0%  /  Disk C:  /  53.6 GB free of 99.3 GB (54% free)"
+  const gb = v => (v >= 900 ? (v / 1024).toFixed(2) + ' TB' : v.toFixed(1) + ' GB');
+  if (disks.length) {
+    disks.forEach(d => {
+      const sub = (num(d.size_gb) && num(d.free_gb))
+        ? `${gb(d.free_gb)} free of ${gb(d.size_gb)} (${(num(d.free_pct) ? d.free_pct : (d.free_gb / d.size_gb * 100)).toFixed(0)}% free)` : '';
+      pairs.push(['Disk ' + String(d.drive || ''), d.used_pct.toFixed(1) + '%', sub]);
+    });
+  } else {
+    pairs.push(['Disk', num(m.disk_pct) ? m.disk_pct.toFixed(1) + '%' : null,
+                (num(m.total_gb) && num(m.free_gb)) ? `${gb(m.free_gb)} free of ${gb(m.total_gb)}` : '']);
+  }
+  pairs.push(
+    ['Bandwidth', num(m.bandwidth_pct) ? m.bandwidth_pct.toFixed(1) + '%' : null, num(m.bandwidth_mbps) ? m.bandwidth_mbps.toFixed(1) + ' Mb/s' : ''],
+    ['Latency',  num(m.latency_ms)  ? m.latency_ms.toFixed(1) + ' ms' : null],
+    ['Loss',     num(m.packet_loss_pct) ? m.packet_loss_pct.toFixed(1) + '%' : null],
+    ['Uptime',   num(m.uptime_days) ? m.uptime_days.toFixed(1) + 'd' : (num(m.uptime_hours) ? (m.uptime_hours / 24).toFixed(1) + 'd' : null)],
+    ['Free',     (!disks.length && num(m.free_gb) && !num(m.total_gb)) ? m.free_gb.toFixed(1) + ' GB' : null],
+    ['Response', num(m.response_ms)   ? m.response_ms.toFixed(0) + ' ms' : null],
     ['HTTP',     m.status_code   != null ? String(m.status_code) : null],
     ['SSL exp.', m.ssl_days_left != null ? m.ssl_days_left + 'd' : null],
-    ['Size',     m.content_size_kb != null ? m.content_size_kb.toFixed(1) + ' KB' : null],
-  ].filter(([_, v]) => v !== null);
+    ['Size',     num(m.content_size_kb) ? m.content_size_kb.toFixed(1) + ' KB' : null],
+  );
+  const shown = pairs.filter(([_, v]) => v !== null);
+  pairs.length = 0; shown.forEach(p => pairs.push(p));
 
   // V8.2: per-service / per-task sub-checks attached to a host (see
   // service_check.py / task_check.py) report as metrics.services /
@@ -913,11 +1059,13 @@ function buildMetricsHTML(device) {
 
   if (!pairs.length) return `<div class="metric-cell" style="grid-column:span 2;text-align:center;">
     <div class="metric-label" style="margin:0;">No metrics collected yet</div></div>`;
-  return pairs.map(([k, v]) => `
-    <div class="metric-cell">
+  return pairs.map(([k, v, sub]) => `
+    <div class="metric-cell" title="${escHtml(k + ': ' + (v === null ? '—' : v) + (sub ? ' — ' + sub : ''))}">
       <div class="metric-value">${v === null ? '—' : escHtml(String(v))}</div>
-      <div class="metric-label">${k}</div>
-    </div>`).join('');
+      <div class="metric-label">${escHtml(k)}</div>
+      ${sub ? `<div class="metric-sub">${escHtml(sub)}</div>` : ''}
+    </div>`).join('') + (Array.isArray(m.warnings) && m.warnings.length
+      ? `<div class="metric-note" style="grid-column:1/-1;">${escHtml(String(m.warnings[0]))}</div>` : '');
 }
 
 function buildFootHTML(device) {
@@ -1000,8 +1148,9 @@ function attachTileEvents(card, device) {
       resizeDev    = id;
       resizeStartX = e.clientX;
       resizeStartY = e.clientY;
-      resizeOrigW  = SIZE_W[st.size] || st.grid_w || 1;
-      resizeOrigH  = SIZE_H[st.size] || st.grid_h || 1;
+      const r0 = card.getBoundingClientRect();           // V12.10: start from the REAL pixel size
+      resizeOrigW  = r0.width;
+      resizeOrigH  = r0.height;
       card.classList.add('resizing');
     });
   }
@@ -1042,6 +1191,7 @@ function stageTileSize(deviceId, size, event) {
   stagedTiles[deviceId].size   = size;
   stagedTiles[deviceId].grid_w = SIZE_W[size] || 1;
   stagedTiles[deviceId].grid_h = SIZE_H[size] || 1;
+  stagedTiles[deviceId].w_px = null; stagedTiles[deviceId].h_px = null;   // a preset clears the free size
 
   const grid = document.getElementById('device-grid');
   const card = grid?.querySelector(`.device-card[data-id="${deviceId}"]`);
@@ -1058,32 +1208,33 @@ function stageTileSize(deviceId, size, event) {
    ================================================================ */
 function onResizeMove(e) {
   if (!resizeDev || !editMode) return;
-  const dx = e.clientX - resizeStartX;
-  const dy = e.clientY - resizeStartY;
-  const newW = Math.max(1, Math.min(6, resizeOrigW + Math.round(dx / RESIZE_COL_PX)));
-  const newH = Math.max(1, Math.min(6, resizeOrigH + Math.round(dy / RESIZE_COL_PX)));
-
-  if (!stagedTiles[resizeDev]) stagedTiles[resizeDev] = { ...serverTiles[resizeDev] };
-  stagedTiles[resizeDev].size   = 'custom';
-  stagedTiles[resizeDev].grid_w = newW;
-  stagedTiles[resizeDev].grid_h = newH;
-
   const grid = document.getElementById('device-grid');
   const card = grid?.querySelector(`.device-card[data-id="${resizeDev}"]`);
-  if (card) {
-    card.style.gridColumn = `span ${newW}`;
-    card.style.gridRow    = `span ${newH}`;
-    card.style.setProperty('--tile-w', newW.toString());
-    card.style.setProperty('--tile-h', newH.toString());
-    card.querySelectorAll('.tile-size-btn').forEach(b => b.classList.remove('active'));
-  }
+  if (!card || !grid) return;
+  // V12.10: free pixel resize -- no snapping to grid columns, no fixed aspect ratio.
+  const maxW = grid.clientWidth;
+  const newW = Math.round(Math.max(TILE_MIN_W, Math.min(maxW, resizeOrigW + (e.clientX - resizeStartX))));
+  const newH = Math.round(Math.max(TILE_MIN_H, Math.min(1600, resizeOrigH + (e.clientY - resizeStartY))));
+  if (!stagedTiles[resizeDev]) stagedTiles[resizeDev] = { ...serverTiles[resizeDev] };
+  const st = stagedTiles[resizeDev];
+  st.size = 'custom'; st.w_px = newW; st.h_px = newH;
+  st.grid_w = Math.max(1, Math.round(newW / 260)); st.grid_h = Math.max(1, Math.round(newH / 174));
+  card.classList.remove('tile-normal','tile-wide','tile-tall','tile-large');
+  card.style.width  = newW + 'px';
+  card.style.height = newH + 'px';
+  card.style.setProperty('--tile-w', st.grid_w.toString());
+  card.style.setProperty('--tile-h', st.grid_h.toString());
+  card.querySelectorAll('.tile-size-btn').forEach(b => b.classList.remove('active'));
+  let sz = card.querySelector('.tile-size-readout');
+  if (!sz) { sz = document.createElement('div'); sz.className = 'tile-size-readout'; card.appendChild(sz); }
+  sz.textContent = `${newW} × ${newH}`;
 }
 
 function onResizeEnd() {
   if (!resizeDev) return;
   const grid = document.getElementById('device-grid');
   const card = grid?.querySelector(`.device-card[data-id="${resizeDev}"]`);
-  if (card) card.classList.remove('resizing');
+  if (card) { card.classList.remove('resizing'); card.querySelector('.tile-size-readout')?.remove(); }
   resizeDev = null;
 }
 

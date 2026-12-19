@@ -1,6 +1,6 @@
-/* Net-monit V12.4 — Copyright (c) 2024-2026 Abdullah. All rights reserved. abuabdullah@outlook.com */
+/* Net-monit V12.6 — Copyright (c) 2024-2026 Abdullah. All rights reserved. abuabdullah@outlook.com */
 /* ============================================================
-   style.css — Net-monit V12.4
+   style.css — Net-monit V12.6
    V10.1: header was stuck at "V8.4" / the pre-rebrand name
    "Network Monitor v3" since before consistent file-header
    versioning started elsewhere in this codebase -- never
@@ -923,21 +923,31 @@ input[type="checkbox"] { width: auto; accent-color: var(--accent); }
    Presets (normal/wide/tall/large) plus a "custom" mode driven by
    inline grid-column/grid-row spans set via JS during drag-resize. */
 .device-grid.dash-grid {
-  display: grid;
-  grid-template-columns: repeat(var(--dash-cols, auto-fill), minmax(220px, 1fr));
-  grid-auto-rows: minmax(160px, auto);
-  gap: 14px;
-  align-items: stretch;
+  /* V12.10: FREE-SIZED tiles. A flex-wrap row of cards: every card has its own width/height (presets, or exact pixels from a
+     drag-resize). --unit-w is the width of a "1x" tile (set from the Columns buttons, default 260px). */
+  --unit-w: 260px;
+  --tile-gap: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tile-gap);
+  align-items: flex-start;      /* a tile is as tall as its content (or as the size you dragged it to), not as the tallest neighbour */
+  align-content: flex-start;
 }
-.dash-grid .tile-normal { grid-column: span 1; grid-row: span 1; }
-.dash-grid .tile-wide   { grid-column: span 2; grid-row: span 1; }
-.dash-grid .tile-tall   { grid-column: span 1; grid-row: span 2; }
-.dash-grid .tile-large  { grid-column: span 2; grid-row: span 2; }
-@media (max-width: 640px) {
-  .dash-grid .tile-wide, .dash-grid .tile-tall, .dash-grid .tile-large {
-    grid-column: span 1; grid-row: span 1;
-  }
+.dash-grid .device-card {
+  flex: 0 0 auto;
+  width: calc(var(--unit-w) * var(--tile-w, 1) + var(--tile-gap) * (var(--tile-w, 1) - 1));
+  max-width: 100%;
+  min-width: 200px;
+  min-height: 160px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
 }
+.dash-grid .tile-tall, .dash-grid .tile-large { height: 334px; }
+.dash-grid .device-card.resizing { transition: none; }
+@media (max-width: 640px) { .dash-grid .device-card { width: 100% !important; } }
+.tile-size-readout { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); font: 600 11px var(--font-mono, monospace);
+  background: var(--accent); color: #07221F; padding: 2px 8px; border-radius: 999px; pointer-events: none; z-index: 6; }
 
 /* ── list view ─────────────────────────────────────────────────────── */
 .dashboard-list {
@@ -1236,3 +1246,106 @@ html, body, .sidebar, .main, .card, .topbar, input, select, textarea, button {
 .cv-msg.ok { color:var(--status-ok); }
 .cv-actions { display:flex; gap:8px; margin-top:12px; }
 .cv-actions .danger { margin-left:auto; }
+
+/* ═══ V13.0: tiles -- metric cells re-flow with tile size/shape and are MEASURED (see fitMetricGrid in dashboard.js) ═══ */
+.dash-grid .device-card .metric-grid { display: grid; flex: 1 1 auto; min-height: 0; width: 100%; gap: 6px; align-content: start; justify-content: center; overflow: auto; scrollbar-width: thin; }
+.metric-cell { display: flex; flex-direction: column; min-width: 0; box-sizing: border-box; }
+.metric-cell > :first-child { margin-top: auto; }          /* auto margins centre the text without ever pushing it outside the cell */
+.metric-cell > :last-child  { margin-bottom: auto; }
+.metric-value { font-size: 14px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.metric-label { font-size: 10.6px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.metric-sub { font-size: 10px; line-height: 1.3; color: var(--text-muted); margin-top: 3px; overflow-wrap: anywhere; }
+.metric-note { font-size: 10.5px; line-height: 1.35; color: var(--status-warning); background: rgba(242,184,75,.09); border-radius: 4px; padding: 4px 7px; }
+/* compact: smaller type and padding */
+.metric-grid.mc-d1 .metric-cell { padding: 4px 7px; }
+.metric-grid.mc-d1 .metric-value { font-size: 13px; line-height: 1.2; }
+.metric-grid.mc-d1 .metric-label { font-size: 10px; line-height: 1.2; }
+.metric-grid.mc-d1 .metric-sub   { font-size: 9.5px; line-height: 1.2; margin-top: 1px; }
+/* inline: value and label share one line; the note ("X GB free of Y GB") stays visible on ONE line below (full text in the hover tooltip) */
+.metric-grid.mc-d2 .metric-cell, .metric-grid.mc-d3 .metric-cell { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; align-content: center; column-gap: 6px; padding: 4px 7px; }
+.metric-grid.mc-d2 .metric-cell > *, .metric-grid.mc-d3 .metric-cell > * { margin: 0; }
+.metric-grid.mc-d2 .metric-value, .metric-grid.mc-d3 .metric-value { font-size: 13px; line-height: 1.2; }
+.metric-grid.mc-d2 .metric-label, .metric-grid.mc-d3 .metric-label { font-size: 10px; line-height: 1.2; }
+.metric-grid.mc-d2 .metric-sub { grid-column: 1 / -1; margin-top: 1px; font-size: 9.5px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+/* last resort: value + label only */
+.metric-grid.mc-d3 .metric-sub { display: none; }
+
+/* ═══ V12.9: Admin > Credential security ═══ */
+.sec-page { display: flex; flex-direction: column; gap: 22px; }
+.sec-lead { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary); max-width: 920px; }
+.sec-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.sec-stat { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--bg-card); }
+.sec-stat .k { font-size: 11px; letter-spacing: .6px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
+.sec-stat .v { font-size: 15px; font-weight: 700; color: var(--text-primary); }
+.sec-stat .s { font-size: 12px; color: var(--text-muted); margin-top: 5px; line-height: 1.5; }
+.sec-stat .s .warn { color: var(--status-warning); font-weight: 600; }
+.sec-panel { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); overflow: hidden; }
+.sec-panel > header { padding: 16px 20px 12px; border-bottom: 1px solid var(--border); }
+.sec-panel > header h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.sec-panel > header p { margin: 4px 0 0; font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
+.sec-opts { display: grid; gap: 10px; padding: 16px 20px 6px; }
+.sec-opt { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: 14px; align-items: start;
+           padding: 13px 16px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; background: var(--bg-main, transparent);
+           transition: border-color .15s, background .15s; }
+.sec-opt:hover { border-color: var(--border-light, var(--accent)); }
+.sec-opt:has(input:checked) { border-color: var(--accent); background: rgba(79,209,197,.07); }
+.sec-opt.is-disabled { opacity: .5; cursor: not-allowed; }
+.sec-opt input[type="radio"] { width: 16px; height: 16px; margin: 3px 0 0; padding: 0; accent-color: var(--accent); flex: none; }
+.sec-opt .t { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+.sec-opt .d { font-size: 12px; line-height: 1.55; color: var(--text-muted); margin-top: 3px; }
+.sec-tag { align-self: start; font-size: 10.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+.sec-tag.rec { color: #3DD68C; background: rgba(61,214,140,.12); }
+.sec-tag.cur { color: var(--accent); background: rgba(79,209,197,.12); }
+.sec-tag.off { color: #FF5C5C; background: rgba(255,92,92,.12); }
+.sec-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 20px 18px; }
+.sec-foot .st { font-size: 12.5px; }
+.sec-note { border: 1px solid var(--border); border-left: 3px solid var(--status-warning); border-radius: 8px; padding: 12px 16px; font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); }
+.sec-note code { font-family: var(--font-mono); font-size: 11.5px; }
+
+/* ═══ V14.0: Alerts & escalation window (static/js/alert_policy.js) ═══ */
+.ap-box { max-width: 1020px; width: 96vw; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
+.ap-body { padding: 16px 20px; overflow-y: auto; flex: 1 1 auto; display: flex; flex-direction: column; gap: 16px; }
+.ap-foot { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--border); flex: 0 0 auto; }
+.ap-err { color: var(--status-critical); background: var(--status-critical-bg); border-radius: 6px; padding: 6px 10px; font-size: 12px; max-width: 70%; }
+.ap-dim { color: var(--text-secondary); font-size: 11.5px; font-weight: 400; }
+.ap-master { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.ap-sec { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg-panel-raised); display: flex; flex-direction: column; gap: 10px; }
+.ap-h { font-size: 13.5px; font-weight: 700; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ap-n { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 11px; }
+.ap-ed { display: flex; flex-direction: column; gap: 8px; }
+.ap-trig { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }
+.ap-trig label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ap-step { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-panel); display: flex; flex-direction: column; gap: 6px; }
+.ap-step-h { display: flex; align-items: center; gap: 8px; font-size: 12.5px; flex-wrap: wrap; }
+.ap-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; border-radius: 4px; background: var(--accent-dim); color: #fff; font-size: 11px; font-weight: 700; }
+.ap-x { margin-left: auto; background: none; border: 0; color: var(--text-secondary); cursor: pointer; font-size: 14px; }
+.ap-x:hover { color: var(--status-critical); }
+.ap-row { display: flex; align-items: flex-start; gap: 8px; }
+.ap-chlabel { flex: 0 0 82px; font-size: 11.5px; color: var(--text-secondary); padding-top: 6px; }
+.ap-chips { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 30px; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; background: var(--bg-input); }
+.ap-chips:focus-within { border-color: var(--accent); }
+.ap-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg-hover); border: 1px solid var(--border); border-radius: 12px; padding: 1px 4px 1px 9px; font-size: 12px; }
+.ap-chip button { background: none; border: 0; color: var(--text-secondary); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 3px; }
+.ap-chip button:hover { color: var(--status-critical); }
+.ap-chip-in { flex: 1 1 160px; min-width: 120px; border: 0; outline: 0; background: transparent; color: var(--text-primary); font-size: 12.5px; padding: 4px 2px; }
+.ap-num { width: 70px; }
+.ap-unit { width: auto; }
+.ap-add { align-self: flex-start; }
+.ap-rep { font-size: 12.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ap-sum { font-size: 12px; background: var(--bg-hover); border-left: 3px solid var(--accent); border-radius: 4px; padding: 6px 10px; line-height: 1.5; }
+.ap-arrow { color: var(--accent); }
+.ap-table td, .ap-table th { vertical-align: middle; }
+.ap-table .c { text-align: center; width: 54px; }
+.ap-table .m { min-width: 200px; }
+.ap-table .e { white-space: nowrap; }
+.ap-thr { width: 84px; }
+.ap-exp > td { background: var(--bg-panel); padding: 10px 14px; border-left: 3px solid var(--accent-dim); }
+.ap-pill { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg-hover); color: var(--text-secondary); border: 1px solid var(--border); }
+.ap-pill.custom { background: var(--accent-dim); color: #fff; border-color: var(--accent); }
+.ap-box input[type=radio], .ap-box input[type=checkbox] { width: auto; flex: 0 0 auto; margin: 0; }
+.ap-trig label { flex: 0 0 auto; white-space: nowrap; }
+.ap-trig .ap-dim { white-space: normal; }
+.ap-box .ap-num { width: 76px; flex: 0 0 auto; }
+.ap-box .ap-unit { width: 110px; flex: 0 0 auto; }
+.ap-box input.ap-thr { width: 90px; }
+.ap-step-h .ap-num, .ap-step-h .ap-unit { height: 30px; padding-top: 0; padding-bottom: 0; }

@@ -1215,10 +1215,10 @@ async function suEditEmail(userId, currentEmail){
   else showToast(d.error||"Failed","error");
 }
 async function suChangeRole(email, newRole){
-  if(!confirm(`Change "${email}" to role: ${newRole}?`)) return;
+  if(!confirm(`Change "${email}" to role: ${newRole}?\n\nA role change issues a NEW access token. It will be e-mailed to the user in plain text (otherwise they could never learn it). Continue?`)) return;
   let token = "";
   try{ const r=await fetch("/api/admin/generate-token",{headers:{"X-Session-Token":getSession()}}); const d=await r.json(); token=d.token||""; }catch(_){}
-  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role:newRole,token})});
+  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role:newRole,token,send_token:true})});
   if(r.ok){ showToast(`${email} \u2192 ${newRole}`,"success"); loadUsersTab(); }
   else { showToast("Failed","error"); loadUsersTab(); }
 }
@@ -1239,18 +1239,12 @@ async function suAddUser(){
   const token=v("su-token")?.value.trim()||"";
   if(!email||!token){setStatus("su-status","Email and token required",false);return;}
   if(token.length<8||!/[A-Z]/.test(token)||!/[a-z]/.test(token)||!/[0-9]/.test(token)){setStatus("su-status","Token: 8+ chars, upper+lower+number",false);return;}
-  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role,token})});
+  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role,token,send_token:!!v("su-send-plain")?.checked})});
   const d=await r.json();
-  if(r.ok){setStatus("su-status",`${email} added${d.welcome_email_sent?" · welcome email sent ✓":""}`,true);if(v("su-email"))v("su-email").value="";if(v("su-token"))v("su-token").value="";loadUsersTab();}
+  if(r.ok){setStatus("su-status",`${email} added${d.welcome_email_sent?(d.token_included?" · e-mail with the token sent ✓":" · notification sent (no token in it) ✓"):""}`,true);if(v("su-email"))v("su-email").value="";if(v("su-token"))v("su-token").value="";loadUsersTab();}
   else setStatus("su-status",d.error||"Failed",false);
 }
-async function suResetToken(email){
-  const t=prompt(`New token for "${email}" (8+ chars, upper+lower+number):`);
-  if(t===null)return;
-  if(t.length<8||!/[A-Z]/.test(t)||!/[a-z]/.test(t)||!/[0-9]/.test(t)){showToast("Token too weak","error");return;}
-  const r=await fetch(`/api/admin/users/${encodeURIComponent(email)}/token`,{method:"PUT",headers:authHeaders(),body:JSON.stringify({token:t})});
-  showToast(r.ok?"Token reset ✓":"Failed",r.ok?"success":"error");
-}
+function suResetToken(email){ nmResetTokenDialog(email); }
 async function suDeleteUser(email){
   if(!confirm(`Remove "${email}"?`)) return;
   const r=await fetch(`/api/admin/users/${encodeURIComponent(email)}`,{method:"DELETE",headers:authHeaders()});

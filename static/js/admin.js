@@ -1,5 +1,5 @@
 /* =============================================================================
- * Net-monit V12.4
+ * Net-monit V12.6
  * Copyright (c) 2024-2026 Abdullah. All rights reserved.
  * Contact: abuabdullah.be@outlook.com
  * ============================================================================= */
@@ -53,6 +53,7 @@ const ADMIN_LOADERS = {
   groups:    loadAdminGroups,
   audit:     loadAdminAudit,
   system:    loadAdminSystem,
+  security:  loadAdminSecurity,
   backup:    () => { v2("backup-export-status").textContent=""; v2("backup-restore-status").textContent=""; },
 };
 
@@ -136,10 +137,11 @@ async function adminAddUser(){
   if(token.length<8||!/[A-Z]/.test(token)||!/[a-z]/.test(token)||!/[0-9]/.test(token)){
     setStatus2("au-status","Token needs 8+ chars, uppercase, lowercase, number",false); return;
   }
-  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role,token})});
+  const send_token = !!v2("au-send-plain")?.checked;
+  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role,token,send_token})});
   const d=await r.json();
   if(r.ok){
-    const em=d.welcome_email_sent?"· welcome email sent ✓":`(SMTP not configured)`;
+    const em=d.welcome_email_sent?(d.token_included?"· e-mail with the token sent ✓":"· notification sent (no token in it) ✓"):`(e-mail not sent: ${d.welcome_email_msg||"SMTP not configured"})`;
     setStatus2("au-status",`${email} added ${em}`,true);
     if(v2("au-email")) v2("au-email").value="";
     if(v2("au-token")) v2("au-token").value="";
@@ -147,22 +149,14 @@ async function adminAddUser(){
   } else { setStatus2("au-status",d.error||"Failed",false); }
 }
 async function adminChangeRole(email, newRole){
-  if(!confirm(`Change "${email}" to role: ${newRole}?`)) return;
+  if(!confirm(`Change "${email}" to role: ${newRole}?\n\nA role change issues a NEW access token. It will be e-mailed to the user in plain text (otherwise they could never learn it). Continue?`)) return;
   const t = await _adminGenTokenFetch();
-  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role:newRole,token:t})});
+  const r=await fetch("/api/admin/users",{method:"POST",headers:authHeaders(),body:JSON.stringify({email,role:newRole,token:t,send_token:true})});
   if(r.ok){ showToast(`${email} → ${newRole}`,"success"); loadAdminUsers(); }
   else showToast("Failed","error");
 }
-async function adminResetToken(email){
-  const t=prompt(`New token for "${email}":\n(8+ chars, upper + lower + number)`);
-  if(t===null) return;
-  if(t.length<8||!/[A-Z]/.test(t)||!/[a-z]/.test(t)||!/[0-9]/.test(t)){
-    showToast("Token too weak","error"); return;
-  }
-  const r=await fetch(`/api/admin/users/${encodeURIComponent(email)}/token`,{method:"PUT",headers:authHeaders(),body:JSON.stringify({token:t})});
-  const d=await r.json();
-  showToast(r.ok?`Token reset${d.welcome_email_sent?" · email sent ✓":""}`: "Failed", r.ok?"success":"error");
-}
+function adminResetToken(email){ nmResetTokenDialog(email); }
+function escAttr(x){ return String(x).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 async function adminDeleteUser(email){
   if(!confirm(`Remove "${email}"? They will lose access immediately.`)) return;
   const r=await fetch(`/api/admin/users/${encodeURIComponent(email)}`,{method:"DELETE",headers:authHeaders()});
@@ -296,7 +290,7 @@ async function loadAdminSystem(){
     const summary = stat.summary||{};
     c.innerHTML=`
       <div class="info-grid">
-        <div class="info-tile"><div class="info-val" style="color:var(--accent)">V${stat.version||"12.4"}</div><div class="info-lbl">App Version</div></div>
+        <div class="info-tile"><div class="info-val" style="color:var(--accent)">V${stat.version||"12.6"}</div><div class="info-lbl">App Version</div></div>
         <div class="info-tile"><div class="info-val">${devs.length}</div><div class="info-lbl">Total Devices</div></div>
         <div class="info-tile"><div class="info-val" style="color:var(--status-ok)">${summary.ok||0}</div><div class="info-lbl">Healthy</div></div>
         <div class="info-tile"><div class="info-val" style="color:var(--status-warning)">${summary.warning||0}</div><div class="info-lbl">Warning</div></div>
@@ -305,7 +299,7 @@ async function loadAdminSystem(){
       </div>
       <div style="margin-top:14px;">
         <p style="font-size:12px;color:var(--text-muted);">Server time: ${new Date((stat.server_time||Date.now()/1000)*1000).toLocaleString()}</p>
-        <p style="font-size:12px;color:var(--text-muted);">© 2024–2026 Net-monit V12.4 — Developed by Abdullah — InfoXtek.com</p>
+        <p style="font-size:12px;color:var(--text-muted);">© 2024–2026 Net-monit V12.6 — Developed by Abdullah — InfoXtek.com</p>
       </div>`;
   }catch(e){ console.error("loadAdminSystem",e); }
 }
@@ -377,6 +371,57 @@ async function restoreConfig(){
 /* ═══════════════════════════════════════════════════════════
    INIT
 ═══════════════════════════════════════════════════════════ */
+
+// ── V12.7: Credential security tab ─────────────────────────────────────────
+function _secRadios(name, opts, cur){
+  return opts.map(o=>`<label class="sec-opt${o.available?"":" is-disabled"}">
+    <input type="radio" name="${name}" value="${o.id}" ${o.id===cur?"checked":""} ${o.available?"":"disabled"}>
+    <span><span class="t">${escAttr(o.label)}</span><span class="d" style="display:block;">${escAttr(o.desc)}</span></span>
+    <span>${!o.available?'<span class="sec-tag off">Not available</span>':(o.id===cur?'<span class="sec-tag cur">In use</span>':(o.recommended?'<span class="sec-tag rec">Recommended</span>':""))}</span></label>`).join("");
+}
+async function loadAdminSecurity(){
+  try{
+    const r=await fetch("/api/admin/security/crypto",{headers:authHeaders()}); const d=await r.json();
+    if(!r.ok){ v2("sec-stats").innerHTML=`<div class="sec-stat"><div class="v">${escAttr(d.error||"Failed")}</div></div>`; return; }
+    const names={ "plain":"plain text", "fernet":"Fernet (legacy)" };
+    const nm=k=>names[k]||k;
+    const inv=Object.entries(d.stored_secrets), curC=d.cipher.current;
+    const stale=inv.filter(([k])=>k!==curC).reduce((a,[,n])=>a+n,0);
+    const invTxt=inv.map(([k,n])=>`${n} &times; ${escAttr(nm(k))}`).join(", ")||"none stored";
+    const th=Object.entries(d.token_hashes).map(([k,n])=>`${n} &times; ${escAttr(k.replace("-legacy"," (old)"))}`).join(", ")||"none";
+    v2("sec-stats").innerHTML=`
+      <div class="sec-stat"><div class="k">Password encryption</div><div class="v">${escAttr(d.cipher.label)}</div>
+        <div class="s">Stored passwords: ${invTxt}${stale?` &mdash; <span class="warn">${stale} not on the selected cipher. Press Apply to fix.</span>`:""}</div></div>
+      <div class="sec-stat"><div class="k">Access-token hash</div><div class="v">${escAttr(d.hash.label)}</div>
+        <div class="s">Accounts: ${th}</div></div>
+      <div class="sec-stat"><div class="k">Encryption key</div><div class="v">${d.key_file.exists?"Present":"MISSING"}</div>
+        <div class="s">${d.key_file.exists?"Keep a separate backup of it.":"Stored passwords cannot be decrypted without it."}</div></div>`;
+    v2("sec-cipher-opts").innerHTML=_secRadios("sec-cipher",d.cipher.options,d.cipher.current);
+    v2("sec-hash-opts").innerHTML=_secRadios("sec-hash",d.hash.options,d.hash.current);
+    v2("sec-keypath").textContent=d.key_file.path;
+  }catch(e){ console.error("loadAdminSecurity",e); }
+}
+async function _secApply(body, statusId){
+  setStatus2(statusId,"Working…",true);
+  const r=await fetch("/api/admin/security/crypto",{method:"POST",headers:authHeaders(),body:JSON.stringify(body)});
+  const d=await r.json();
+  if(!r.ok){ setStatus2(statusId,d.error||"Failed",false); return; }
+  let m="Saved ✓";
+  if(d.rotation) m+=` ${d.rotation.re_encrypted} password(s) re-encrypted`+(d.rotation.undecryptable?`, ${d.rotation.undecryptable} could not be decrypted (re-enter them)`:"");
+  if(d.hash_note) m+=" — "+d.hash_note;
+  setStatus2(statusId,m,true); loadAdminSecurity();
+}
+document.addEventListener("DOMContentLoaded", ()=>{
+  v2("btn-sec-cipher")?.addEventListener("click",()=>{
+    const v=document.querySelector('input[name="sec-cipher"]:checked')?.value; if(!v) return;
+    if(!confirm("Re-encrypt every stored password with the selected cipher now? A copy of config.yaml is kept first.")) return;
+    _secApply({cipher:v,re_encrypt:true},"sec-cipher-status");
+  });
+  v2("btn-sec-hash")?.addEventListener("click",()=>{
+    const v=document.querySelector('input[name="sec-hash"]:checked')?.value; if(v) _secApply({hash:v},"sec-hash-status");
+  });
+});
+
 function initAdmin(){
   loadAdminUsers();
   setInterval(()=>{

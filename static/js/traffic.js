@@ -72,7 +72,7 @@ function applyStatus(s) {
 async function refreshStatus() {
   const s = await j("/status");
   if (s._ok) applyStatus(s);
-  else showStatusProblem("Cannot read the capture status (HTTP " + s._status + "). " + (s.error || "Press Reset capture, then Start again."));   // V12.4: never stay silent
+  else showStatusProblem("Cannot read the capture status (HTTP " + s._status + "). " + (s.error || "Press Reset capture, then Start again."));   // V12.6: never stay silent
   return s;
 }
 function showStatusProblem(text) {
@@ -115,7 +115,7 @@ $("tr-btn-start").onclick = async () => {
   $("tr-btn-start").disabled = false;
   if (!r._ok) {
     msg.textContent = r.error || "Could not start."; $("tr-err").hidden = false; $("tr-err").textContent = r.error || "";
-    if (/already running/i.test(r.error || "")) { $("tr-btn-reset").hidden = false; refreshStatus(); }      // V12.4: a stuck capture can always be cleared
+    if (/already running/i.test(r.error || "")) { $("tr-btn-reset").hidden = false; refreshStatus(); }      // V12.6: a stuck capture can always be cleared
     return;
   }
   $("tr-btn-reset").hidden = true;

@@ -19,8 +19,10 @@ const METHOD_FIELDS = {
   ],
   powershell: [
     {id:"ps-remote",   label:"Remote monitoring",         type:"select",   opts:["false:Local (this machine runs PS)","true:Remote (WinRM)"]},
-    {id:"ps-username", label:"Username (DOMAIN\\\\user)", placeholder:"DOMAIN\\\\username"},
+    {id:"ps-username", label:"Username (DOMAIN\\user)", placeholder:"DOMAIN\\username"},
     {id:"ps-password", label:"Password",                   placeholder:"", type:"password"},
+    {id:"ps-ssl",      label:"WinRM transport (remote only)", type:"select", opts:["false:HTTP (port 5985)","true:HTTPS (port 5986)"]},
+    {id:"ps-skipca",   label:"HTTPS certificate",          type:"select",   opts:["false:Verify certificate","true:Do not verify (self-signed)"]},
   ],
   ssh: [
     {id:"ssh-port",     label:"Port",                   placeholder:"22", type:"number"},
@@ -30,6 +32,7 @@ const METHOD_FIELDS = {
   ],
   disk_usage: [
     {id:"disk-os",       label:"OS (windows/linux)",   placeholder:"windows"},
+    {id:"disk-where",    label:"Where the check runs (Windows)", type:"select", opts:["auto:Automatic (share path from this server, drive letter on the device)","local:From the Net-monit server","remote:On the device over WinRM"]},
     {id:"disk-path",     label:"Path (UNC or mount)",  placeholder:"\\\\server\\share", wide:true},
     {id:"disk-username", label:"Username",             placeholder:""},
     {id:"disk-password", label:"Password",             placeholder:"", type:"password"},
@@ -53,7 +56,7 @@ function phoneListToArr(text){ return text.split(/[,\n]+/).map(s=>s.trim()).filt
 const DEV_METHOD_METRICS = {
   ping:       [{id:"latency_ms",label:"Latency (ms)",chk:true},{id:"packet_loss_pct",label:"Packet Loss (%)",chk:true}],
   snmp:       [{id:"latency_ms",label:"Latency",chk:true},{id:"packet_loss_pct",label:"Packet Loss",chk:true},{id:"cpu_pct",label:"CPU %",chk:true},{id:"bandwidth_pct",label:"Bandwidth %",chk:true}],
-  powershell: [{id:"latency_ms",label:"Latency",chk:true},{id:"packet_loss_pct",label:"Packet Loss",chk:true},{id:"cpu_pct",label:"CPU %",chk:true},{id:"memory_pct",label:"Memory %",chk:true},{id:"disk_pct",label:"Disk %",chk:true},{id:"bandwidth_pct",label:"Bandwidth %",chk:false}],
+  powershell: [{id:"latency_ms",label:"Latency",chk:true},{id:"packet_loss_pct",label:"Packet Loss",chk:true},{id:"cpu_pct",label:"CPU %",chk:true},{id:"memory_pct",label:"Memory %",chk:true},{id:"disk_pct",label:"Disk %",chk:true},{id:"bandwidth_pct",label:"Bandwidth %",chk:true}],
   ssh:        [{id:"latency_ms",label:"Latency",chk:true},{id:"packet_loss_pct",label:"Packet Loss",chk:true},{id:"cpu_pct",label:"CPU %",chk:true},{id:"memory_pct",label:"Memory %",chk:true},{id:"disk_pct",label:"Disk %",chk:true}],
   disk_usage: [{id:"disk_pct",label:"Disk %",chk:true},{id:"latency_ms",label:"Latency",chk:true}],
 };
@@ -127,13 +130,18 @@ function buildDevice(){
     d.snmp = {community:val("snmp-community")||"public", version:parseInt(val("snmp-version")||"2")};
   else if(m==="powershell"){
     const remote = (() => { const el = document.getElementById("ps-remote"); return el ? el.value === "true" : false; })();
-    d.powershell = {remote, use_winrm:true, username:val("ps-username")||null, password:val("ps-password")||null};
+    const _ssl = document.getElementById("ps-ssl"), _ska = document.getElementById("ps-skipca");
+    d.powershell = {remote, use_winrm:true, username:val("ps-username")||null, password:val("ps-password")||null,
+                    use_ssl:_ssl?_ssl.value==="true":false, skip_cert_check:_ska?_ska.value==="true":false};
     if(!d.powershell.username) delete d.powershell.username;
     if(!d.powershell.password) delete d.powershell.password;
   } else if(m==="ssh")
     d.ssh = {port:parseInt(val("ssh-port")||"22"), username:val("ssh-username")||"monitor", password:val("ssh-password")||null, key_path:val("ssh-keypath")||null};
   else if(m==="disk_usage")
-    d.disk = {os:val("disk-os")||"windows", path:val("disk-path"), remote:true, username:val("disk-username")||null, password:val("disk-password")||null};
+    d.disk = {os:val("disk-os")||"windows", path:val("disk-path"), remote:(document.getElementById("disk-where")?.value||"auto"), username:val("disk-username")||null, password:val("disk-password")||null};
+  // V12.7: the "Metrics to monitor" ticks were drawn but never saved or used. Now stored and applied by the poller.
+  const _mm = document.querySelectorAll("#method-metrics input[type=checkbox]");
+  if(_mm.length) d.metrics_enabled = Array.from(_mm).filter(x=>x.checked).map(x=>x.id.replace(/^fm-/,""));
   // V8.2: services/tasks watching (ssh/powershell devices only)
   if(m==="ssh" || m==="powershell"){
     const platform = m==="powershell" ? "windows" : "linux";
@@ -222,10 +230,18 @@ async function testDevice(id, name){
 function credHint(d){
   const fields = {powershell:d.powershell?.password, ssh:d.ssh?.password, disk_usage:d.disk?.password};
   const pw = fields[d.method];
-  if(!pw) return "";
-  const enc = pw && pw.startsWith("ENC:");
-  return `<span style="font-size:10.6px;color:${enc?"var(--status-ok)":"var(--status-warning)"};margin-top:2px;display:block;">
-    ${enc?"🔒 Credentials encrypted":"⚠ Credentials stored as plain text — re-save to encrypt"}
+  const st = c => `style="font-size:10.6px;color:${c};margin-top:2px;display:block;"`;
+  if(!pw){
+    // V12.9: a remote device with a user name but NO saved password can never log in -- say so on the list.
+    const needs = (d.method==="powershell" && d.powershell?.remote && d.powershell?.username)
+               || (d.method==="ssh" && d.ssh?.username && !d.ssh?.key_path);
+    return needs ? `<span ${st("var(--status-critical)")}>⚠ No password saved — Edit the device and enter it</span>` : "";
+  }
+  // V12.9: V12.7+ stores "ENC2:<cipher>:..." (V11.3-V12.6 stored "ENC:..."). The old test only knew "ENC:", so every
+  // AES-256-GCM password was wrongly flagged as plain text.
+  const enc = /^ENC2?:/.test(pw);
+  return `<span ${st(enc?"var(--status-ok)":"var(--status-warning)")}>
+    ${enc?"🔒 Credentials encrypted":"⚠ Stored as plain text — it is encrypted automatically at the next restart, or press Save on the device"}
   </span>`;
 }
 
@@ -269,7 +285,7 @@ function _deviceRowHTML(d, isAdm){
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         ${isAdm?`<button id="test-btn-${esc(d.id)}" class="btn secondary small" onclick="testDevice('${esc(d.id)}','${esc(d.name)}')">&#9654; Test</button>`:""}
-        <button class="btn secondary small" onclick="openNotifyModal('${esc(d.id)}','${esc(d.name)}')" title="Notification & escalation settings">&#9993; Notify</button>
+        <button class="btn secondary small" onclick="AlertPolicy.open('${esc(d.id)}','${esc(d.name)}')" title="Alerts: who is notified, when it escalates, per metric">&#128276; Alerts</button>
         ${isAdm?`<button class="btn secondary small" onclick='openEditModal(${JSON.stringify(JSON.stringify(d))})'>&#9998; Edit</button>`:""}
         ${isAdm?`<button class="btn danger small" onclick="deleteDevice('${esc(d.id)}','${esc(d.name)}')">Remove</button>`:""}
       </div>
@@ -305,23 +321,29 @@ function openEditModal(deviceJsonStr){
     document.getElementById("f-method").value = d.method||"ping";
     document.getElementById("f-interval").value = d.poll_interval_seconds||"";
     renderMethodFields();
+    if(Array.isArray(d.metrics_enabled)){
+      document.querySelectorAll("#method-metrics input[type=checkbox]").forEach(cb=>{ cb.checked = d.metrics_enabled.includes(cb.id.replace(/^fm-/,"")); });
+    }
     if(d.method==="powershell"&&d.powershell){
       const remEl = document.getElementById("ps-remote");
       if(remEl) remEl.value = String(d.powershell.remote||false);
       if(document.getElementById("ps-username")) document.getElementById("ps-username").value = d.powershell.username||"";
-      const enc = d.powershell.password?.startsWith("ENC:");
-      if(document.getElementById("ps-password")) document.getElementById("ps-password").placeholder = enc?"(leave blank to keep encrypted)":"";
+      const hasPw = !!(d.powershell.password);
+      if(document.getElementById("ps-password")) document.getElementById("ps-password").placeholder = hasPw?"(leave blank to keep the saved password)":"(no password saved - type it now)";
+      if(document.getElementById("ps-ssl")) document.getElementById("ps-ssl").value = String(!!d.powershell.use_ssl);
+      if(document.getElementById("ps-skipca")) document.getElementById("ps-skipca").value = String(!!d.powershell.skip_cert_check);
     }
     if(d.method==="ssh"&&d.ssh){
       if(document.getElementById("ssh-port"))     document.getElementById("ssh-port").value     = d.ssh.port||22;
       if(document.getElementById("ssh-username")) document.getElementById("ssh-username").value = d.ssh.username||"monitor";
       if(document.getElementById("ssh-keypath"))  document.getElementById("ssh-keypath").value  = d.ssh.key_path||"";
-      const enc = d.ssh.password?.startsWith("ENC:");
+      const enc = /^ENC2?:/.test(d.ssh.password||"");
       if(document.getElementById("ssh-password")) document.getElementById("ssh-password").placeholder = enc?"(leave blank to keep encrypted)":"";
     }
     if(d.method==="disk_usage"&&d.disk){
       if(document.getElementById("disk-os"))       document.getElementById("disk-os").value       = d.disk.os||"windows";
       if(document.getElementById("disk-path"))     document.getElementById("disk-path").value     = d.disk.path||"";
+      if(document.getElementById("disk-where"))    document.getElementById("disk-where").value    = (typeof d.disk.remote==="string"?d.disk.remote:"auto");
       if(document.getElementById("disk-username")) document.getElementById("disk-username").value = d.disk.username||"";
     }
     // V8.2: services/tasks watching
@@ -673,5 +695,5 @@ function _openFromHash(devices){
   const id = decodeURIComponent(m[2]), dev = (devices || []).find(x => x.id === id);
   history.replaceState(null, "", location.pathname + location.search);
   if(!dev){ showToast("That device no longer exists", "error"); return; }
-  if(m[1] === "edit") openEditModal(JSON.stringify(dev)); else openNotifyModal(dev.id, dev.name);
+  if(m[1] === "edit") openEditModal(JSON.stringify(dev)); else AlertPolicy.open(dev.id, dev.name);
 }

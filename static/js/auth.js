@@ -408,3 +408,42 @@ document.addEventListener("DOMContentLoaded", () => {
   // Validate any existing session against the server and sync the UI
   checkAdminStatus();
 });
+
+
+/* V12.9: one reset-token dialog for the Admin AND Settings pages (with the "e-mail the token in plain text" choice) */
+function nmResetTokenDialog(email, onDone){
+  // V12.7: a proper dialog instead of prompt(), with the "e-mail the token in plain text" choice.
+  const ov=document.createElement("div");
+  ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;";
+  ov.innerHTML=`<div class="card" style="max-width:460px;width:92%;padding:20px;">
+    <h2 class="card-title" style="margin:0 0 6px;">Reset token</h2>
+    <p style="font-size:13px;color:var(--text-secondary);margin:0 0 12px;">${_nmEsc(email)}</p>
+    <div style="display:flex;gap:8px;"><input id="rt-token" type="text" placeholder="8+ chars, upper + lower + number" style="flex:1;">
+      <button class="btn secondary small" id="rt-gen" type="button">🎲 Generate</button></div>
+    <label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;font-size:13px;cursor:pointer;">
+      <input type="checkbox" id="rt-plain" style="margin-top:3px;">
+      <span><b>E-mail the new token to the user in plain text</b><br>
+      <span style="color:var(--text-muted);font-size:11.5px;">Unticked (default): the user is only told their token was reset and must get it from you. Ticked: the e-mail contains the token.</span></span></label>
+    <div id="rt-err" style="color:#FF5C5C;font-size:12px;margin-top:8px;"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
+      <button class="btn secondary" id="rt-cancel" type="button">Cancel</button>
+      <button class="btn primary" id="rt-ok" type="button">Reset token</button></div></div>`;
+  document.body.appendChild(ov);
+  const q=id=>ov.querySelector("#"+id);
+  q("rt-cancel").onclick=()=>ov.remove();
+  q("rt-gen").onclick=async()=>{ q("rt-token").value=await (async()=>{ try{ const r=await fetch('/api/admin/generate-token',{headers:authHeaders()}); return (await r.json()).token||''; }catch(_){ return ''; } })(); };
+  q("rt-ok").onclick=async()=>{
+    const t=q("rt-token").value.trim();
+    if(t.length<8||!/[A-Z]/.test(t)||!/[a-z]/.test(t)||!/[0-9]/.test(t)){ q("rt-err").textContent="Token needs 8+ chars, uppercase, lowercase and a number"; return; }
+    const send_token=q("rt-plain").checked;
+    const r=await fetch(`/api/admin/users/${encodeURIComponent(email)}/token`,{method:"PUT",headers:authHeaders(),body:JSON.stringify({token:t,send_token})});
+    const d=await r.json();
+    ov.remove();
+    if(!r.ok){ showToast(d.error||"Failed","error"); return; }
+    let msg="Token reset";
+    if(d.welcome_email_sent) msg+= d.token_included?" · e-mail with the token sent ✓":" · notification sent (no token in it) ✓";
+    else msg+=` · e-mail not sent (${d.welcome_email_msg||"SMTP off"}) — give the user the token yourself`;
+    showToast(msg,"success"); if(typeof onDone==="function") onDone();
+  };
+}
+function _nmEsc(x){ return String(x).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
