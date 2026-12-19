@@ -64,7 +64,7 @@ def register(app, require_admin, current_email, audit):
         try:
             s = m.status(); s["settings"] = m.settings(); s["notifications_emitted"] = getattr(getattr(m.engine, "notifier", None), "emitted", 0) if m.engine else 0
             n = store.list_notifications(1); s["latest_notification_id"] = n[0]["id"] if n else 0
-        except Exception as ex:      # V12.4: never answer 500 -- the page would silently show 'Idle' with no Stop button
+        except Exception as ex:      # V12.6: never answer 500 -- the page would silently show 'Idle' with no Stop button
             import logging; logging.getLogger("netmon.traffic").exception("traffic status failed")
             s = {"state": m.state, "error": f"Status could not be read completely: {type(ex).__name__}: {ex}", "source": m.source or {}, "settings": {}, "latest_notification_id": 0, "status_degraded": True}
         return jsonify(s)

@@ -141,6 +141,59 @@ def evaluate_device(device, metrics, global_thresholds, device_notify=None, scop
     return worst, metric_states
 
 
+def _policy_for(metric, thresholds, dn):
+    """V14.0: this metric's own alert policy (set per device, per metric in the Alerts window), or None."""
+    pol = (thresholds or {}).get("policy")
+    if not pol:
+        pol = ((dn.get("thresholds") or {}).get(metric) or {}).get("policy")
+    return pol if isinstance(pol, dict) and pol else None
+
+
+def _apply_policy(dn, pol):
+    """Copy of the device's notification settings with one metric's policy laid over it.
+    steps[0] = first alert (To list + SMS/call of level 1, fires after its time), steps[1], steps[2] = escalations;
+    a level the policy does not define is switched off (empty recipients)."""
+    if not pol:
+        return dn
+    m = dict(dn)
+    if pol.get("notify") is not None:
+        m["notifications_enabled"] = 1 if pol["notify"] else 0
+    if pol.get("trigger") in ("immediate", "sustained"):
+        m["alert_trigger_mode"] = pol["trigger"]
+    steps = pol.get("steps") or []
+    if steps:
+        m["escalation_levels"] = max(1, min(3, len(steps)))
+        for i in range(3):
+            n = i + 1
+            st = steps[i] if i < len(steps) else None
+            m[f"escalation_after_sec_l{n}"] = int(st["after_sec"]) if st else int(m.get(f"escalation_after_sec_l{n}", 0) or 0)
+            m[f"sms_numbers_l{n}"]  = list(st.get("sms") or [])  if st else []
+            m[f"call_numbers_l{n}"] = list(st.get("call") or []) if st else []
+            if i == 0:
+                if st and st.get("emails"):
+                    m["notify_emails"] = list(st["emails"])        # step 1 recipients = the To list
+                m["escalation_emails_l1"] = []
+            else:
+                m[f"escalation_emails_l{n}"] = list(st.get("emails") or []) if st else []
+        m["escalation_emails"] = m["escalation_emails_l1"]
+    return m
+
+
+def _params(dn):
+    """The timing/limit values process_alerts() derives from a notification-settings dict."""
+    esc_sec_l1 = int(dn.get("escalation_after_sec_l1", dn.get("escalation_after_sec", 60)))
+    esc_sec_l2 = int(dn.get("escalation_after_sec_l2", esc_sec_l1 * 2))
+    esc_sec_l3 = int(dn.get("escalation_after_sec_l3", esc_sec_l1 * 3))
+    notify_mode = dn.get("alert_notify_mode", "immediate")
+    return {
+        "notif_enabled": bool(dn.get("notifications_enabled", 1)),
+        "esc_levels":    int(dn.get("escalation_levels", 1)),
+        "l1": esc_sec_l1, "l2": esc_sec_l2, "l3": esc_sec_l3,
+        "trigger":       dn.get("alert_trigger_mode", "sustained"),
+        "cooldown":      int(dn.get("notify_cooldown_sec", 300)) if notify_mode == "cooldown" else 0,
+    }
+
+
 def process_alerts(device, metric_states, smtp_cfg, resend_interval_minutes,
                    device_notify=None):
     """
@@ -159,43 +212,23 @@ def process_alerts(device, metric_states, smtp_cfg, resend_interval_minutes,
     resend_sec = resend_interval_minutes * 60
 
     dn = device_notify or {}
-    notif_enabled   = bool(dn.get("notifications_enabled", 1))
-    esc_levels      = int(dn.get("escalation_levels", 1))  # 1-3
-    esc_sec_l1      = int(dn.get("escalation_after_sec_l1", dn.get("escalation_after_sec", 60)))
-    esc_sec_l2      = int(dn.get("escalation_after_sec_l2", esc_sec_l1 * 2))
-    esc_sec_l3      = int(dn.get("escalation_after_sec_l3", esc_sec_l1 * 3))
-    # V8.2: alert trigger mode. Default changed from "immediate" to
-    # "sustained" after real-world use showed immediate-by-default produced
-    # too much noise from single-poll blips (a lone packet-loss spike, a
-    # momentary CPU tick) -- most people want confirmation, not a page for
-    # every micro-fluctuation.
-    #   "sustained" (default): don't email on first detection. Wait for the
-    #     L1 escalation timer (esc_sec_l1, defaults to 60s) to confirm the
-    #     problem is *still* happening before sending anything. A blip that
-    #     clears before esc_sec_l1 elapses is still recorded in the Alert
-    #     Event Log and alert history -- it just never triggers an email.
-    #     L2/L3 continue to fire on top exactly as before, counted from the
-    #     same original detection time.
-    #   "immediate": email the moment a device/metric leaves "ok", with no
-    #     confirm delay -- opt-in per-device or globally in Settings ->
-    #     Escalation for anyone who genuinely wants zero-delay paging.
-    alert_trigger_mode = dn.get("alert_trigger_mode", "sustained")
-
-    # V8.4: repeat-alert cooldown. Distinct from alert_trigger_mode above
-    # (which only governs the delay before the FIRST alert of a new
-    # episode) -- this governs the minimum gap between REPEAT
-    # notifications once an episode is already open, regardless of how
-    # many times the underlying metric flaps in and out of a bad state
-    # within that window. "immediate" (default, unchanged prior
-    # behavior): no extra gap beyond what trigger-mode/escalation timers
-    # already impose. "cooldown": suppress any notification -- first
-    # alert or repeat -- that would otherwise fire less than
-    # notify_cooldown_sec after the last one actually sent for this
-    # device+metric.
-    alert_notify_mode = dn.get("alert_notify_mode", "immediate")
-    cooldown_sec       = int(dn.get("notify_cooldown_sec", 300)) if alert_notify_mode == "cooldown" else 0
+    # V14.0: everything below that used to be one device-wide value (escalation levels/times, recipients, trigger mode,
+    # cooldown, repeat interval, on/off) is now derived PER METRIC at the top of the loop: the device's settings with
+    # that metric's own policy (thresholds[metric]["policy"], see _apply_policy) laid over them. A metric without a
+    # policy behaves exactly as before (the V8.2 sustained/immediate and V8.4 cooldown rules are unchanged).
+    base_dn = dn
+    base_resend_sec = resend_sec
 
     for metric, (state, value, thresholds) in metric_states.items():
+        pol = _policy_for(metric, thresholds, base_dn)
+        dn  = _apply_policy(base_dn, pol)
+        _p  = _params(dn)
+        notif_enabled, esc_levels = _p["notif_enabled"], _p["esc_levels"]
+        esc_sec_l1, esc_sec_l2, esc_sec_l3 = _p["l1"], _p["l2"], _p["l3"]
+        alert_trigger_mode, cooldown_sec = _p["trigger"], _p["cooldown"]
+        resend_sec = base_resend_sec
+        if pol and pol.get("repeat_min") is not None:
+            resend_sec = int(pol["repeat_min"]) * 60 or None          # 0 = never repeat
         # V7.2 + V8.4: if this device+metric currently has -- or recently
         # had, while still inside its suppression window -- an
         # Acknowledged alert, suppress everything for this metric this
@@ -224,7 +257,7 @@ def process_alerts(device, metric_states, smtp_cfg, resend_interval_minutes,
         # while Disk waits a full 300s on the same device. Falls back to
         # the device-level L1 timer when this metric has no override set.
         metric_wait_sec = esc_sec_l1
-        if thresholds and thresholds.get("wait_sec") not in (None, ""):
+        if thresholds and thresholds.get("wait_sec") not in (None, "") and not (pol and pol.get("steps")):
             try:
                 metric_wait_sec = int(thresholds["wait_sec"])
             except (TypeError, ValueError):
@@ -246,7 +279,7 @@ def process_alerts(device, metric_states, smtp_cfg, resend_interval_minutes,
                 # "sustained": should_email stays False here -- the L1
                 # escalation check below fires the first email once the
                 # condition has actually persisted for metric_wait_sec.
-            elif last_ts and (now - last_ts) >= resend_sec:
+            elif resend_sec and last_ts and (now - last_ts) >= resend_sec:
                 should_email = True
 
             if STATE_RANK.get(state, 0) > STATE_RANK.get(worst, 0):

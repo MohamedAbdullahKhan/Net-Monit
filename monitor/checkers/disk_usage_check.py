@@ -1,5 +1,5 @@
 # =============================================================================
-# Net-monit V12.4
+# Net-monit V14.0
 # Copyright (c) 2024-2026 Abdullah. All rights reserved.
 # Contact: abuabdullah.be@outlook.com
 # Unauthorised copying, modification or distribution of this software
@@ -27,8 +27,6 @@ Returns: {"reachable": bool, "disk_pct": float, "free_gb": float,
 """
 import re
 import shutil
-import subprocess
-
 import paramiko
 
 
@@ -52,7 +50,7 @@ def check(device):
     return _check_windows(
         host=device["host"],
         path=path,
-        remote=disk_cfg.get("remote", True),
+        remote=_resolve_remote(disk_cfg.get("remote"), path),
         username=disk_cfg.get("username"),
         password=disk_cfg.get("password"),
     )
@@ -61,97 +59,90 @@ def check(device):
 # --------------------------------------------------------------------------
 # Windows: drive letter or UNC path, via local/remote PowerShell
 # --------------------------------------------------------------------------
-def _powershell_binary():
-    for candidate in ("pwsh", "powershell.exe", "powershell"):
-        if shutil.which(candidate):
-            return candidate
-    return None
+_WIN_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+try {
+    $p = '__PATH__'
+    $total = [uint64]0; $avail = [uint64]0
+    if ($p -match '^[A-Za-z]:\\?$') {
+        # Local or mapped drive letter: WMI/CIM is exact (Get-PSDrive returns EMPTY Used/Free for some drives -> the old "0.0 %").
+        $dl = $p.Substring(0,1).ToUpper() + ':'
+        $d = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $dl + "'")
+        if (-not $d) { throw ("Drive " + $dl + " does not exist on this machine") }
+        $total = [uint64]$d.Size; $avail = [uint64]$d.FreeSpace
+    } else {
+        # UNC share (\\server\share) or any folder: GetDiskFreeSpaceEx honours the caller's quota and works for UNC paths.
+        Add-Type -Namespace NetMonit -Name Fs -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)] public static extern bool GetDiskFreeSpaceEx(string dir, out ulong avail, out ulong total, out ulong free);'
+        $q = $p.TrimEnd('\') + '\'
+        $drv = $null
+        try {
+            # Local run with an account typed on the device: connect to the share AS that account (NM_PS_* are set by Net-monit).
+            if ($env:NM_PS_USER -and $env:NM_PS_PASS -and $p.StartsWith('\\')) {
+                $sec  = ConvertTo-SecureString $env:NM_PS_PASS -AsPlainText -Force
+                $cred = New-Object System.Management.Automation.PSCredential($env:NM_PS_USER, $sec)
+                $drv  = New-PSDrive -Name ('NM' + [guid]::NewGuid().ToString('N').Substring(0, 6)) -PSProvider FileSystem -Root $p.TrimEnd('\') -Credential $cred -ErrorAction Stop
+            }
+            [uint64]$a = 0; [uint64]$t = 0; [uint64]$f = 0
+            if (-not [NetMonit.Fs]::GetDiskFreeSpaceEx($q, [ref]$a, [ref]$t, [ref]$f)) {
+                $c = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw ("Windows could not read '" + $p + "': " + (New-Object System.ComponentModel.Win32Exception $c).Message)
+            }
+            $total = $t; $avail = $a
+        } finally { if ($drv) { Remove-PSDrive -Name $drv.Name -Force -ErrorAction SilentlyContinue } }
+    }
+    if ($total -le 0) { throw ("Windows reported a size of 0 bytes for '" + $p + "' - check the path and the permissions of the monitoring account") }
+    $used = $total - $avail
+    @{ disk_pct = [math]::Round(($used / $total) * 100.0, 1); free_gb = [math]::Round($avail / 1GB, 2); total_gb = [math]::Round($total / 1GB, 2);
+       used_gb = [math]::Round($used / 1GB, 2); free_pct = [math]::Round(($avail / $total) * 100.0, 1) } | ConvertTo-Json -Compress
+} catch {
+    @{ error = $_.Exception.Message } | ConvertTo-Json -Compress
+    exit 1
+}
+"""
 
 
 def _windows_ps_snippet(path):
-    # Works for both a UNC path ("\server\share") and a local/mapped
-    # drive letter ("Z:" or "Z:\"). New-PSDrive lets us query a UNC path
-    # the same way we'd query a local drive, without needing it mapped
-    # ahead of time.
-    escaped = path.replace("'", "''")
-    return (
-        "$ErrorActionPreference = 'Stop'; "
-        "try { "
-        f"  $p = '{escaped}'; "
-        "  if ($p -match '^[a-zA-Z]:\\?$') { "
-        "    $d = Get-PSDrive -Name $p.Substring(0,1); "
-        "    $used = $d.Used; $free = $d.Free; "
-        "  } else { "
-        "    $tmp = New-PSDrive -Name NETMONTMP -PSProvider FileSystem -Root $p -ErrorAction Stop; "
-        "    $item = Get-Item ('NETMONTMP:\'); "
-        "    $share = Get-WmiObject -Class Win32_Share -ErrorAction SilentlyContinue; "
-        "    $total = (Get-PSDrive NETMONTMP).Used + (Get-PSDrive NETMONTMP).Free; "
-        "    $used = (Get-PSDrive NETMONTMP).Used; $free = (Get-PSDrive NETMONTMP).Free; "
-        "    Remove-PSDrive -Name NETMONTMP -ErrorAction SilentlyContinue; "
-        "  } "
-        "  $total = $used + $free; "
-        "  $pct = if ($total -gt 0) { [math]::Round(($used / $total) * 100, 1) } else { 0 }; "
-        "  $result = @{ disk_pct = $pct; "
-        "                free_gb = [math]::Round($free / 1GB, 2); "
-        "                total_gb = [math]::Round($total / 1GB, 2) }; "
-        "  $result | ConvertTo-Json -Compress "
-        "} catch { "
-        "  $err = @{ error = $_.Exception.Message }; $err | ConvertTo-Json -Compress; exit 1 "
-        "}"
-    )
+    return _WIN_SCRIPT.replace("__PATH__", path.replace("'", "''"))
 
 
-def _check_windows(host, path, remote=True, username=None, password=None, timeout=20):
-    binary = _powershell_binary()
-    if not binary:
-        return {
-            "reachable": False,
-            "error": "No PowerShell interpreter found on PATH (install pwsh, "
-                     "or run this app on/near a Windows host with PowerShell 5.1+).",
-        }
+def _decorate(r, path, label=""):
+    """Add the per-disk list the dashboard/report use, and refuse impossible numbers instead of showing a fake 0."""
+    if not r.get("reachable"):
+        return r
+    total = r.get("total_gb")
+    if not total or total <= 0:
+        return {"reachable": False, "error": f"The size of '{path}' came back as 0 -- not showing a made-up 0 %. Check the path/permissions."}
+    r.setdefault("used_gb", round(total - r.get("free_gb", 0), 2))
+    r.setdefault("free_pct", round(100.0 - r["disk_pct"], 1))
+    r["disks"] = [{"drive": label or path, "used_pct": r["disk_pct"], "size_gb": total, "free_gb": r.get("free_gb"),
+                   "free_pct": r["free_pct"], "used_gb": r["used_gb"]}]
+    return r
 
-    snippet = _windows_ps_snippet(path)
 
-    if remote:
-        escaped_script = snippet.replace("'", "''")
-        if username and password:
-            cred_block = (
-                f"$pw = ConvertTo-SecureString '{password}' -AsPlainText -Force; "
-                f"$cred = New-Object System.Management.Automation.PSCredential('{username}', $pw); "
-            )
-            cred_arg = "-Credential $cred "
-        else:
-            cred_block, cred_arg = "", ""
-        ps_command = (
-            f"{cred_block}"
-            f"$sb = [ScriptBlock]::Create('{escaped_script}'); "
-            f"Invoke-Command -ComputerName {host} {cred_arg}-ScriptBlock $sb"
-        )
-    else:
-        ps_command = snippet
+def _resolve_remote(setting, path):
+    """Where the check runs. "remote"/"local" are explicit. Everything else (missing, "auto", or the old hard-coded True that
+    every device saved before V12.9) means AUTO: a UNC share (\\\\server\\share) is read by the Net-monit server itself, because a
+    remote session cannot reach a share (Windows 'double hop') -- that was the 0.0 % tile; a drive letter is read ON the device."""
+    if setting == "remote":
+        return True
+    if setting in ("local", False):
+        return False
+    return not str(path or "").startswith("\\\\")
 
-    try:
-        result = subprocess.run(
-            [binary, "-NoProfile", "-NonInteractive", "-Command", ps_command],
-            capture_output=True, text=True, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return {"reachable": False, "error": "PowerShell disk check timed out"}
 
-    if result.returncode != 0:
-        return {"reachable": False, "error": (result.stderr or "PowerShell script failed").strip()[:500]}
-
-    try:
-        import json
-        data = json.loads(result.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {"reachable": False, "error": "Could not parse PowerShell output as JSON"}
-
-    if "error" in data:
-        return {"reachable": False, "error": str(data["error"])[:500]}
-
+def _check_windows(host, path, remote=True, username=None, password=None, timeout=45):
+    from . import powershell_check
+    data = powershell_check.run_ps_script(host, _windows_ps_snippet(path), remote=bool(remote), username=username,
+                                          password=password, timeout=timeout)
+    if not isinstance(data, dict):
+        return {"reachable": False, "error": "Unexpected output from the disk script"}
+    if data.get("error"):
+        err = str(data["error"])
+        if remote and path.startswith("\\\\") and ("denied" in err.lower() or "access" in err.lower()):
+            err += " [A UNC share cannot be read THROUGH a remote session (Windows 'double hop'). Untick 'run on the device' (remote) so Net-monit's own server reads the share.]"
+        return {"reachable": False, "error": err[:700]}
     data["reachable"] = True
-    return data
+    return _decorate(data, path)
 
 
 # --------------------------------------------------------------------------
@@ -184,12 +175,14 @@ def _check_linux(host, path, port=22, username="monitor", password=None, key_pat
             return {"reachable": False, "error": (err or f"Path not found or not mounted: {path}").strip()[:300]}
 
         total_kb, used_kb, avail_kb, pct = match.groups()
-        return {
+        r = {
             "reachable": True,
             "disk_pct": float(pct),
             "free_gb": round(int(avail_kb) / (1024 * 1024), 2),
             "total_gb": round(int(total_kb) / (1024 * 1024), 2),
+            "used_gb": round(int(used_kb) / (1024 * 1024), 2),
         }
+        return _decorate(r, path)
 
     except paramiko.AuthenticationException:
         return {"reachable": False, "error": "SSH authentication failed"}

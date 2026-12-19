@@ -1,5 +1,5 @@
 # =============================================================================
-# Net-monit V12.4 -- Speed Test Checker
+# Net-monit V11.3 -- Speed Test Checker
 # Copyright (c) 2024-2026 Abdullah | Abdullah-InfoXtek.com
 # =============================================================================
 """
@@ -124,15 +124,99 @@ def _new_connection(target, timeout):
     """One place that creates connections (tests redirect this at a local server)."""
     if target.scheme == "https":
         ctx = ssl.create_default_context()
-        try:                                  # V12.4 patch 01: Python 3.13+ turns VERIFY_X509_STRICT on; firewalls / proxies that inspect
-            ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT   # HTTPS present certificates that fail it, so every stream died and no download ran
-        except (AttributeError, ValueError):
-            pass
         if not target.verify_tls:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         return http.client.HTTPSConnection(target.host, target.port, timeout=timeout, context=ctx)
     return http.client.HTTPConnection(target.host, target.port, timeout=timeout)
+
+
+# ---- V12.6: Cloudflare answers HTTP 429 to NON-BROWSER clients that send no Referer on /__down -------------------------------
+# (Cloudflare Community thread "Can third-party speed tests ... use speed.cloudflare.com?" and gnosis/gnosis_vpn-exit_os#15, Nov 2026:
+#  the same URL succeeds with a Referer header.) The browser "PC test" always sends one, which is why it kept working while this test got "--".
+_REFERER = {"value": None, "until": 0.0, "mode": "", "retry_after": None}
+_OFFICIAL_REFERER = "https://speed.cloudflare.com/"
+
+
+def _dashboard_referer():
+    """The page that starts the test: this Net-monit dashboard (what a browser would send as Referer)."""
+    port = os.environ.get("NETMON_PORT")
+    if not port:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "active_port.txt")) as fh:
+                port = fh.read().strip()
+        except OSError:
+            port = "5052"
+    return f"http://localhost:{port}/speedtest"
+
+
+def _headers(target, upload=False):
+    h = {"User-Agent": _UA}
+    ref = _REFERER["value"] if target.kind == "cloudflare" else None
+    if ref:
+        h["Referer"] = ref
+        h["Accept"] = "*/*"
+        if upload:
+            parts = ref.split("/", 3)
+            h["Origin"] = parts[0] + "//" + parts[2]
+    return h
+
+
+def _probe_download(target, referer):
+    """One small download (200 kB) with the given Referer ('' = none). -> (http_status or 0, Retry-After seconds or None)."""
+    conn = None
+    try:
+        conn = _new_connection(target, 8.0)
+        hd = {"User-Agent": _UA}
+        if referer:
+            hd["Referer"] = referer
+            hd["Accept"] = "*/*"
+        conn.request("GET", "/__down?bytes=200000", headers=hd)
+        r = conn.getresponse()
+        ra = None
+        try:
+            ra = float(r.getheader("Retry-After") or "")
+        except (TypeError, ValueError):
+            pass
+        r.read()
+        return r.status, ra
+    except Exception as e:
+        log.debug("referer probe failed: %s", e)
+        return 0, None
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+
+
+def _ensure_referer(target):
+    """Pick, once per hour, the Referer that Cloudflare accepts: none (old behaviour) -> this dashboard -> Cloudflare's own page.
+    config.yaml  speedtest: referer: auto (default) | off | "https://your.page/"."""
+    if target.kind != "cloudflare":
+        return
+    now = time.time()
+    if _REFERER["until"] > now:
+        return
+    cfg = _speedtest_config() or {}
+    opt = str(cfg.get("referer", "auto")).strip()
+    if opt.lower() in ("off", "none", "false", "0", "no"):
+        cands = [""]
+    elif opt.lower() in ("", "auto"):
+        cands = ["", _dashboard_referer(), _OFFICIAL_REFERER]
+    else:
+        cands = [opt]
+    last = (0, None)
+    for c in cands:
+        st, ra = _probe_download(target, c)
+        if st == 200:
+            _REFERER.update(value=(c or None), until=now + 3600, mode=(c or "none"), retry_after=None)
+            log.info("speed test: Cloudflare accepts downloads with Referer %s", c or "(none)")
+            return
+        last = (st, ra)
+    _REFERER.update(value=(cands[1] if len(cands) > 1 else None), until=now + 120, mode="refused", retry_after=last[1])
+    log.warning("speed test: Cloudflare refused the preflight download with every Referer (last HTTP %s, Retry-After %s)", last[0], last[1])
 
 
 def _interrupt(conn):
@@ -288,7 +372,7 @@ def _download_worker(ph, idx=0):
                     conn = _new_connection(ph.target, ph.timeout)
                     ph.register(conn)
                 method, path = ph.target.down_request(ph.chunk)
-                conn.request(method, path, headers={"User-Agent": _UA})
+                conn.request(method, path, headers=_headers(ph.target))
                 r = conn.getresponse()
                 if r.status != 200:
                     raise _HttpStatus.from_response(r)
@@ -354,7 +438,8 @@ def _upload_worker(ph, idx=0):
                 conn.putrequest(method, path)
                 conn.putheader("Content-Type", "application/octet-stream")
                 conn.putheader("Content-Length", str(chunk))
-                conn.putheader("User-Agent", _UA)
+                for _k, _v in _headers(ph.target, upload=True).items():
+                    conn.putheader(_k, _v)
                 conn.endheaders()
                 sent = 0
                 while sent < chunk and not ph.stop.is_set() and time.perf_counter() < ph.deadline:
@@ -564,7 +649,7 @@ def _measure_latency(target, samples=8, timeout=4.0):
         for i in range(samples + 1):
             method, path = target.ping_request()
             t0 = time.perf_counter()
-            conn.request(method, path, headers={"User-Agent": _UA})
+            conn.request(method, path, headers=_headers(target))
             r = conn.getresponse()
             r.read()
             if i == 0:
@@ -586,7 +671,7 @@ def _cloudflare_trace(target, timeout=4.0):
     conn = None
     try:
         conn = _new_connection(target, timeout)
-        conn.request("GET", "/cdn-cgi/trace", headers={"User-Agent": _UA})
+        conn.request("GET", "/cdn-cgi/trace", headers=_headers(target))
         txt = conn.getresponse().read(4096).decode("utf-8", "replace")
         return dict(line.split("=", 1) for line in txt.splitlines() if "=" in line)
     except Exception as e:
@@ -727,6 +812,7 @@ def _test_target(target, progress_cb, info_cb):
         except Exception:
             pass
     _info(engine="Built-in test", target=target.name)
+    _ensure_referer(target)
     lat, jitter, meta = _measure_latency(target)
     if lat is None:
         log.warning("speed test target %s (%s) did not answer; skipping it", target.name, target.host)
@@ -750,7 +836,12 @@ def _test_target(target, progress_cb, info_cb):
         return None
     warn = []
     for label_, ph_ in (("Download", dl), ("Upload", ul)):
-        if ph_.get("rate_limited"):
+        if ph_.get("rate_limited") and _REFERER["mode"] == "refused" and target.kind == "cloudflare":
+            _LAST_RATE_LIMITED_AT = time.time()
+            ra = _REFERER.get("retry_after")
+            warn.append(f"{label_}: Cloudflare refused this network's downloads even with a Referer header" + (f" (it says retry after about {int(ra // 60)} min)" if ra else "") +
+                        ". Your public IP is blocked there for now; wait, or test against your own server (config.yaml speedtest.targets, Setup Guide A5b)")
+        elif ph_.get("rate_limited"):
             _LAST_RATE_LIMITED_AT = time.time()
             warn.append(f"{label_}: {target.name} rate-limited this network ({ph_['rate_limited']} x HTTP 429/503); Net-monit slowed down and used fewer connections, so this figure can read low. Wait 5-10 minutes between tests")
         elif ph_["mbps"] is None:
@@ -785,7 +876,7 @@ def check(device: dict, progress_cb=None, info_cb=None) -> dict:
     """
     t0 = time.perf_counter()
     cfg = _speedtest_config()
-    engine = str(os.environ.get("NETMON_SPEEDTEST_ENGINE") or cfg.get("engine") or "auto").strip().lower()   # V12.4: auto = nearby ISP server first, Cloudflare second
+    engine = str(os.environ.get("NETMON_SPEEDTEST_ENGINE") or cfg.get("engine") or "builtin").strip().lower()
     if engine not in ("auto", "builtin"):
         log.warning("speedtest.engine %r not recognised (use auto or builtin); using builtin", engine)
         engine = "builtin"
@@ -828,22 +919,8 @@ def check(device: dict, progress_cb=None, info_cb=None) -> dict:
 
     # 2 ── built-in test: configured targets first (in the order listed), then Cloudflare
     targets = _configured_targets(cfg) + [_cloudflare_target()]
-    cli_tried = (engine == "auto")
     for target in targets:
         res = _test_target(target, progress_cb, info_cb)
-        if res is not None and res.get("download_mbps") is None and not cli_tried:
-            # V12.4: the target answered (upload/ping worked) but gave no download -- Cloudflare rate-limiting (HTTP 429/503) is the usual reason.
-            # Try the Speedtest.net engine instead of showing "--".
-            cli_tried = True
-            if info_cb is not None:
-                try: info_cb({"engine": "speedtest-cli", "target": ""})
-                except Exception: pass
-            cli = _try_speedtest_cli(progress_cb)
-            if cli:
-                dl, ul, lat, label, host = cli
-                return _finish({"download_mbps": dl, "upload_mbps": ul, "latency_ms": lat, "jitter_ms": 0.0, "server": label or "Speedtest.net",
-                                "method_used": "speedtest-cli", "warning": "",
-                                "note": f"Measured with speedtest-cli against {label or 'a Speedtest.net server'} (the Cloudflare test was rate-limited, so Net-monit switched engine)."})
         if res is not None:
             res["note"] = (_cloudflare_note(res) if target.kind == "cloudflare"
                            else f"Measured against {res['server']} ({res['host']}), round trip {res['latency_ms']} ms.")

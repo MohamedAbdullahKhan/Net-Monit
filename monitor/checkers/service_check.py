@@ -1,5 +1,5 @@
 # =============================================================================
-# Net-monit V12.4
+# Net-monit V14.0
 # Copyright (c) 2024-2026 Abdullah. All rights reserved.
 # Contact: abuabdullah.be@outlook.com
 # Unauthorised copying, modification or distribution of this software
@@ -100,6 +100,7 @@ $results = foreach ($n in $names) {{
         remote=pc.get("remote", False),
         username=pc.get("username"),
         password=pc.get("password"),
+        **powershell_check.conn_args(pc),
     )
     if "error" in data and not isinstance(data, list):
         return {"reachable": False, "services": [], "error": data["error"]}

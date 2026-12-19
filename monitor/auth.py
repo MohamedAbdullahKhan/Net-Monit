@@ -24,9 +24,11 @@ attempt_login()). Email hashing (used for lookups, not secrecy) stays
 plain SHA-256 deliberately.
 Sessions: 32-byte random hex, server-side in-memory dict, 1-hour idle TTL.
 """
-import hashlib, hmac, secrets, time, threading, os
+import hashlib, hmac, secrets, time, threading, os, logging
 from pathlib import Path
 from . import database as db
+
+log = logging.getLogger("monitor.auth")
 
 AUTH_SESSION_TTL_SEC = 3600   # 1 hour idle
 
@@ -61,55 +63,152 @@ _lock     = threading.Lock()
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.strip().encode()).hexdigest()
 
-# V10.0: access tokens now hash with PBKDF2-HMAC-SHA256 (210k iterations,
-# matching current OWASP guidance), not plain unsalted SHA-256. A fast
-# general-purpose hash with no salt is below current best practice for
-# anything that gates login -- if the database ever leaked, every token
-# short enough to be human-typeable would be crackable offline in a
-# fraction of a second per guess, whereas PBKDF2 at this iteration count
-# costs real, deliberate time per guess. Only the ACCESS TOKEN gets this
-# treatment. Email hashing (_sha256 above, used for lookups) and the
-# short-lived, already rate-limited OTP/reset-verification hashes further
-# down this file stay on plain SHA-256 deliberately -- those aren't
-# long-lived credentials gating an account the way the access token is,
-# and applying a slow KDF to every one of them would add real complexity
-# for comparatively little benefit. This is a scoping choice, not an
-# oversight -- flagged here so it reads as a decision, not a gap.
+# V12.7: the admin chooses how ACCESS TOKENS are hashed (Admin > Credential security). All options are salted and
+# deliberately slow; the scheme is written into the stored value, so every account keeps working whatever is selected and
+# an account is moved to the selected scheme automatically the next time it logs in (a hash cannot be converted without
+# the plain token, so there is no way -- and no need -- to do it any earlier).
 #
-# No new dependency: hashlib.pbkdf2_hmac is stdlib, has been since
-# Python 3.4. Format: "pbkdf2$<iterations>$<salt_hex>$<hash_hex>",
-# self-describing so _verify_token_hash() can tell it apart from a
-# legacy plain-SHA-256 hash (a bare 64-char hex string) with no separate
-# schema/column needed -- existing rows just stay as bare hex until the
-# account in question next logs in successfully, at which point
-# attempt_login() re-hashes and persists the new format. No forced
-# reset, no migration script, no downtime -- it phases in as people
-# use the app.
-_PBKDF2_ITERATIONS = 210_000
+#   argon2id        m=64 MiB, t=3, p=4   OWASP first choice; memory-hard (needs cryptography >= 44)
+#   scrypt          N=2^16, r=8, p=2     64 MiB memory-hard
+#   pbkdf2-sha512   210,000 iterations   FIPS-friendly
+#   pbkdf2-sha256   600,000 iterations   FIPS-friendly (V10.0 - V12.6 used 210,000)
+#
+# Stored formats:  "<scheme>$<params...>$<salt hex>$<hash hex>"
+#   argon2id$t$m$p$salt$hash   scrypt$n$r$p$salt$hash   pbkdf2-sha512$iter$salt$hash   pbkdf2-sha256$iter$salt$hash
+#   pbkdf2$iter$salt$hash  (V10.0 - V12.6, = pbkdf2-sha256)       bare 64-hex  (pre-V10.0 unsalted SHA-256)
+# Short-lived OTP / reset-verification hashes and the e-mail lookup hash stay plain SHA-256 on purpose (single use,
+# rate-limited, minutes of lifetime) -- see the V10.0 note in the history.
+HASH_SCHEMES = {
+    "argon2id":      {"label": "Argon2id (64 MiB, 3 passes, 4 lanes)", "recommended": True,
+                      "desc": "Winner of the Password Hashing Competition and OWASP's first recommendation. Memory-hard: GPUs and ASICs gain little."},
+    "scrypt":        {"label": "scrypt (N=65536, r=8, p=2)",
+                      "desc": "Memory-hard (64 MiB). Very strong; slightly older design than Argon2id."},
+    "pbkdf2-sha512": {"label": "PBKDF2-HMAC-SHA512 (210,000 rounds)",
+                      "desc": "FIPS-140 friendly. Not memory-hard, so weaker against GPUs than the two above. Pick only if a standard requires it."},
+    "pbkdf2-sha256": {"label": "PBKDF2-HMAC-SHA256 (600,000 rounds)",
+                      "desc": "FIPS-140 friendly, what V10.0 - V12.6 used (with 210,000 rounds). Compatibility choice."},
+}
+_PBKDF2_ITERATIONS = 210_000          # legacy value, kept for the old "pbkdf2$" format
+_P = {"pbkdf2-sha256": 600_000, "pbkdf2-sha512": 210_000,
+      "scrypt": (65536, 8, 2), "argon2id": (3, 65536, 4)}
 
-def _hash_token_pbkdf2(raw_token: str) -> str:
+
+def hash_scheme_available(name: str) -> bool:
+    if name not in HASH_SCHEMES:
+        return False
+    if name == "argon2id":
+        try:
+            from cryptography.hazmat.primitives.kdf.argon2 import Argon2id  # noqa: F401
+            return True
+        except Exception:
+            return False
+    if name == "scrypt":
+        return hasattr(hashlib, "scrypt")
+    return True
+
+
+def current_hash_scheme() -> str:
+    from . import crypto
+    want = crypto.get_settings().get("hash")
+    if want in HASH_SCHEMES and hash_scheme_available(want):
+        return want
+    for cand in ("argon2id", "scrypt", "pbkdf2-sha512", "pbkdf2-sha256"):
+        if hash_scheme_available(cand):
+            return cand
+    return "pbkdf2-sha256"
+
+
+def set_hash_scheme(name: str):
+    from . import crypto
+    if name not in HASH_SCHEMES or not hash_scheme_available(name):
+        raise ValueError("That hash is not available on this server")
+    crypto.set_setting("hash", name)
+
+
+def _derive(scheme: str, raw: bytes, salt: bytes, params):
+    if scheme == "argon2id":
+        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+        t, m, p = params
+        return Argon2id(salt=salt, length=32, iterations=t, lanes=p, memory_cost=m).derive(raw)
+    if scheme == "scrypt":
+        n, r, p = params
+        return hashlib.scrypt(raw, salt=salt, n=n, r=r, p=p, maxmem=256 * 1024 * 1024, dklen=32)
+    algo = "sha512" if scheme == "pbkdf2-sha512" else "sha256"
+    return hashlib.pbkdf2_hmac(algo, raw, salt, int(params), dklen=32)
+
+
+def hash_token(raw_token: str, scheme: str = None) -> str:
+    scheme = scheme or current_hash_scheme()
     salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", raw_token.encode(), salt, _PBKDF2_ITERATIONS)
-    return f"pbkdf2${_PBKDF2_ITERATIONS}${salt.hex()}${dk.hex()}"
+    params = _P[scheme]
+    dk = _derive(scheme, raw_token.encode(), salt, params)
+    plist = "$".join(str(x) for x in (params if isinstance(params, tuple) else (params,)))
+    return f"{scheme}${plist}${salt.hex()}${dk.hex()}"
+
+
+def _hash_token_pbkdf2(raw_token: str) -> str:      # back-compat name (older code/tests)
+    return hash_token(raw_token, "pbkdf2-sha256")
+
+
+def hash_scheme_of(stored: str) -> str:
+    if not stored:
+        return "none"
+    head = stored.split("$", 1)[0]
+    if head == "pbkdf2":
+        return "pbkdf2-sha256-legacy"
+    if head in HASH_SCHEMES:
+        return head
+    return "sha256-legacy" if len(stored) == 64 and "$" not in stored else "unknown"
+
+
+def needs_rehash(stored: str) -> bool:
+    """True when the stored hash is not exactly the scheme + cost the admin has selected."""
+    cur = current_hash_scheme()
+    if hash_scheme_of(stored) != cur:
+        return True
+    parts = stored.split("$")
+    try:
+        want = _P[cur]
+        have = tuple(int(x) for x in parts[1:1 + (len(want) if isinstance(want, tuple) else 1)])
+        return have != (want if isinstance(want, tuple) else (want,))
+    except (ValueError, IndexError):
+        return True
+
 
 def _verify_token_hash(raw_token: str, stored_hash: str) -> bool:
-    """Constant-time verification against either format."""
-    if stored_hash.startswith("pbkdf2$"):
-        try:
+    """Constant-time verification against every supported format."""
+    try:
+        head = stored_hash.split("$", 1)[0]
+        if head == "pbkdf2":                                   # V10.0 - V12.6
             _, iter_s, salt_hex, hash_hex = stored_hash.split("$")
             dk = hashlib.pbkdf2_hmac("sha256", raw_token.encode(), bytes.fromhex(salt_hex), int(iter_s))
             return hmac.compare_digest(dk.hex(), hash_hex)
-        except (ValueError, IndexError):
-            return False
-    return hmac.compare_digest(_sha256(raw_token), stored_hash)
+        if head in ("pbkdf2-sha256", "pbkdf2-sha512"):
+            _, iter_s, salt_hex, hash_hex = stored_hash.split("$")
+            dk = _derive(head, raw_token.encode(), bytes.fromhex(salt_hex), int(iter_s))
+            return hmac.compare_digest(dk.hex(), hash_hex)
+        if head in ("scrypt", "argon2id"):
+            f = stored_hash.split("$")
+            params = tuple(int(x) for x in f[1:4])
+            dk = _derive(head, raw_token.encode(), bytes.fromhex(f[4]), params)
+            return hmac.compare_digest(dk.hex(), f[5])
+    except Exception:
+        return False
+    return hmac.compare_digest(_sha256(raw_token), stored_hash)   # pre-V10.0 bare SHA-256
 
-# A syntactically-valid dummy of the new format, used by attempt_login()
-# below to run a full (slow) verification even when no account matches
-# the given email -- otherwise a nonexistent-email request returns
-# almost instantly while a real-email-wrong-token request takes as long
-# as a PBKDF2 round, and that timing difference alone is enough to
-# enumerate which emails have accounts on this install.
-_DUMMY_HASH = f"pbkdf2${_PBKDF2_ITERATIONS}${'0'*32}${'0'*64}"
+# A valid dummy of the CURRENT scheme and cost, so a login for a non-existent e-mail takes as long as a real one (otherwise
+# the response time alone reveals which e-mails have accounts).
+_dummy_cache = {}
+
+
+def _dummy_hash() -> str:
+    cur = current_hash_scheme()
+    if cur not in _dummy_cache:
+        _dummy_cache[cur] = hash_token("not-a-real-token", cur)
+    return _dummy_cache[cur]
+
+
+_DUMMY_HASH = f"pbkdf2${_PBKDF2_ITERATIONS}${'0'*32}${'0'*64}"   # import-time fallback (old name)
 
 
 # ── token generation ───────────────────────────────────────────────────────
@@ -133,7 +232,7 @@ def add_user(email: str, role: str, raw_token: str):
     """
     if role not in ("admin", "supervisor", "user"):
         role = "user"
-    db.add_user(email.lower().strip(), role, _hash_token_pbkdf2(raw_token))
+    db.add_user(email.lower().strip(), role, hash_token(raw_token))
 
 
 def seed_default_admin_if_empty():
@@ -214,7 +313,7 @@ def attempt_login(email: str, raw_token: str):
     # early-return on "no such user" would be measurably quicker than a
     # 210k-iteration verification, in a way a fixed SHA-256 comparison
     # never was).
-    ok = _verify_token_hash(raw_token, stored_hash or _DUMMY_HASH)
+    ok = _verify_token_hash(raw_token, stored_hash or _dummy_hash())
     if not user or not ok:
         return None, None
 
@@ -222,8 +321,12 @@ def attempt_login(email: str, raw_token: str):
     # if it's still on the legacy unsalted-SHA-256 format, re-hash with
     # PBKDF2 now and persist -- phases the stronger scheme in as people
     # log in, no forced reset, no separate migration step.
-    if not stored_hash.startswith("pbkdf2$"):
-        db.add_user(email, user["role"], _hash_token_pbkdf2(raw_token))
+    # V12.7: moves to whatever scheme/cost the admin selected (Admin > Credential security), not just off legacy SHA-256.
+    if needs_rehash(stored_hash):
+        try:
+            db.add_user(email, user["role"], hash_token(raw_token))
+        except Exception as exc:                    # never fail a correct login over the upgrade
+            log.warning("could not upgrade the token hash for %s: %s", email, exc)
 
     sess = secrets.token_hex(32)
     with _lock:

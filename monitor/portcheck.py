@@ -34,10 +34,10 @@ def _netsh(args):
 
 
 def windows_port_problem(port):
-    """V12.4: -> (hard, message). hard=True when Windows has the port in an excluded (reserved) range: bind() will fail.
+    """V12.6: -> (hard, message). hard=True when Windows has the port in an excluded (reserved) range: bind() will fail.
     hard=False with a message when the port lies in the Windows dynamic (ephemeral) range 49152-65535 by default:
     it works, but Windows may hand it to an outgoing connection or reserve it after a reboot (Hyper-V/WSL/Docker),
-    which is why 5050 is the default since V12.4. ('', False) = no problem or not Windows."""
+    which is why a low port is the default (5050 in V12.x, 5051 in V13.0, 5052 since V14.0). ('', False) = no problem or not Windows."""
     if os.name != "nt":
         return False, ""
     for m in re.finditer(r"^\s*(\d+)\s+(\d+)", _netsh(["int", "ipv4", "show", "excludedportrange", "protocol=tcp"]), re.M):
@@ -47,7 +47,7 @@ def windows_port_problem(port):
     out = _netsh(["int", "ipv4", "show", "dynamicport", "tcp"])
     a, b = re.search(r"Start Port\s*:\s*(\d+)", out), re.search(r"Number of Ports\s*:\s*(\d+)", out)
     if a and b and int(a.group(1)) <= port < int(a.group(1)) + int(b.group(1)):
-        return False, f"port {port} is inside the Windows dynamic port range; Windows may take it for outgoing connections. Prefer a port below 49152 (default 5050)"
+        return False, f"port {port} is inside the Windows dynamic port range; Windows may take it for outgoing connections. Prefer a port below 49152 (default 5052)"
     return False, ""
 
 

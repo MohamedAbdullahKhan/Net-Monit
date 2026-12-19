@@ -123,7 +123,7 @@ class Manager:
             if self.state in ("running", "paused"):
                 why = self._dead_reason()
                 if not why: raise RuntimeError("A capture is already running. Stop it first.")
-                self._fail(why)                       # V12.4: a capture that died must not block the next Start
+                self._fail(why)                       # V12.6: a capture that died must not block the next Start
             self.error = ""; self.finished_note = ""; self._prepare(); st = source.get("type")
             bpf = (source.get("bpf") or "").strip()
             pred = None
@@ -327,7 +327,7 @@ class Manager:
             self.sniffer = self.collector = self.pcap_writer = None
             return self.status()
 
-    # ---------------- V12.4: a capture that stopped by itself must never leave the page stuck ----------------
+    # ---------------- V12.6: a capture that stopped by itself must never leave the page stuck ----------------
     def _dead_reason(self):
         """'' while the capture is really alive; otherwise why a capture marked running/paused is not (capture thread/collector gone)."""
         if self.state not in ("running", "paused"): return ""

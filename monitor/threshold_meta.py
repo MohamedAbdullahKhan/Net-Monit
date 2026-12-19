@@ -198,6 +198,74 @@ def public_catalogue() -> dict:
             "device_metrics": DEVICE_METRICS, "site_metrics": SITE_METRICS}
 
 
+# V14.0: per-metric alert POLICY (stored inside thresholds[metric]["policy"], so it follows the same per-device storage).
+#   {"notify": bool|None,           alerts for this metric on/off (None = follow the device)
+#    "trigger": "immediate"|"sustained"|None,
+#    "repeat_min": int|None,        re-send reminder every N minutes while still bad (None = global resend interval)
+#    "steps": [ {"after_sec": int, "emails": [..], "sms": [..], "call": [..]}, ... up to 3 ] }
+# steps[0] is the first alert (fires after the confirm time), steps[1]/[2] are escalations counted from the start of the problem.
+MAX_STEPS = 3
+_PHONE_OK = set("+0123456789 -()")
+
+
+def _clean_list(v, kind):
+    if isinstance(v, str):
+        v = [x for x in v.replace(";", ",").replace("\n", ",").split(",")]
+    out = []
+    for x in (v if isinstance(v, list) else []):
+        x = str(x).strip()
+        if not x or x in out:
+            continue
+        if kind == "email":
+            if "@" in x and " " not in x and len(x) <= 254:
+                out.append(x)
+        elif all(ch in _PHONE_OK for ch in x) and sum(ch.isdigit() for ch in x) >= 5 and len(x) <= 24:
+            out.append(x)
+    return out
+
+
+def clean_policy(pol):
+    """-> (cleaned_policy_or_None, errors). Unknown keys are dropped; an empty policy means 'inherit everything'."""
+    if pol in (None, "", {}):
+        return None, []
+    if not isinstance(pol, dict):
+        return None, ["Alert policy must be an object."]
+    errors, out = [], {}
+    if pol.get("notify") is not None:
+        out["notify"] = bool(pol["notify"])
+    if pol.get("trigger") in ("immediate", "sustained"):
+        out["trigger"] = pol["trigger"]
+    if pol.get("repeat_min") not in (None, ""):
+        try:
+            rm = int(pol["repeat_min"])
+            if rm < 0 or rm > 10080:
+                raise ValueError
+            out["repeat_min"] = rm
+        except (TypeError, ValueError):
+            errors.append("Repeat reminder must be 0 to 10080 minutes.")
+    steps = pol.get("steps")
+    if isinstance(steps, list) and steps:
+        clean, last = [], -1
+        for i, st in enumerate(steps[:MAX_STEPS]):
+            if not isinstance(st, dict):
+                continue
+            try:
+                after = int(st.get("after_sec", 0))
+                if after < 0 or after > 7 * 86400:
+                    raise ValueError
+            except (TypeError, ValueError):
+                errors.append(f"Step {i + 1}: time must be 0 or more seconds (max 7 days).")
+                continue
+            if after < last:
+                errors.append(f"Step {i + 1}: must come after step {i} ({after}s is earlier than {last}s).")
+            last = max(last, after)
+            clean.append({"after_sec": after, "emails": _clean_list(st.get("emails"), "email"),
+                          "sms": _clean_list(st.get("sms"), "phone"), "call": _clean_list(st.get("call"), "phone")})
+        if clean:
+            out["steps"] = clean
+    return (out or None), errors
+
+
 def validate_thresholds(thresholds) -> tuple:
     """
     Check a {metric: {enabled, warning, critical, wait_sec}} dict from the UI.
@@ -213,6 +281,10 @@ def validate_thresholds(thresholds) -> tuple:
     cleaned = {}
     for key, row in thresholds.items():
         if key not in METRICS or not isinstance(row, dict):
+            if isinstance(row, dict) and "policy" in row:           # availability / services_down / tasks_failed
+                row = dict(row); pol, perr = clean_policy(row.get("policy")); errors.extend(perr)
+                if pol: row["policy"] = pol
+                else:   row.pop("policy", None)
             cleaned[key] = row
             continue
         m = METRICS[key]
@@ -249,5 +321,10 @@ def validate_thresholds(thresholds) -> tuple:
                     raise ValueError
             except (TypeError, ValueError):
                 errors.append(f"{m['label']}: wait (sec) must be 0 or more.")
+        if "policy" in row:
+            pol, perr = clean_policy(row.get("policy"))
+            errors.extend(f"{m['label']}: {e}" for e in perr)
+            if pol: out["policy"] = pol
+            else:   out.pop("policy", None)
         cleaned[key] = out
     return cleaned, errors

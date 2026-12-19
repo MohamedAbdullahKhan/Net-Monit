@@ -1,4 +1,4 @@
-# Net-monit V12.4 -- Npcap installer helper (called by Setup.bat / the wizards)
+# Net-monit V12.7 -- Npcap installer helper (called by Setup.bat / the wizards)
 # WHY THIS IS NOT 100% SILENT FOR EVERYONE:
 #   Npcap's silent switch (/S) exists ONLY in the paid "Npcap OEM" edition. The free edition (the only one that can be
 #   downloaded) has no silent mode, may not be redistributed inside another product, and is licensed for 5 systems.

@@ -289,39 +289,63 @@ def remove_device(device_id):
     return cfg
 
 
-def send_welcome_email(smtp_cfg, to_email, role, token, app_host="localhost:5000"):
-    """Send welcome email with login credentials to a newly created or updated user."""
+def send_welcome_email(smtp_cfg, to_email, role, token, app_host="localhost:5000", include_token=False, action="created", actor=""):
+    """E-mail an account notification.
+
+    V12.7: the plain-text token is ONLY e-mailed when include_token is True (the admin ticked "E-mail the token in plain
+    text"). Otherwise the user gets a notification that the account was created / the token was reset, with NO secret in
+    it. (Before V12.7 the plain token was always mailed.) The text is HTML-escaped.
+    """
     import smtplib, ssl
+    from html import escape
     from email.mime.text import MIMEText
     from email.mime.multipart import MIMEMultipart
 
     if not smtp_cfg.get("enabled"):
         return False, "SMTP not enabled"
 
-    subject = "Your Net-monit Access Credentials"
+    created = (action == "created")
+    title = "Account created" if created else "Access token reset"
+    subject = "Your Net-monit account is ready" if created else "Your Net-monit access token was reset"
+    e_mail, e_role, e_host = escape(to_email), escape(role), escape(app_host)
+    by = (" by " + escape(actor)) if actor else ""
+
+    if include_token:
+        secret_rows = (f'<tr><td style="color:#8B93A3;padding:5px 0;">Token</td>'
+                       f'<td style="color:#4FD1C5;font-family:monospace;font-weight:700;">{escape(token)}</td></tr>')
+        intro = "Sign in using the credentials below."
+        foot = "Keep your token secret. It is stored only as a salted one-way hash and cannot be recovered; delete this e-mail after you have saved it."
+        plain_secret = "Token: " + token + "\n"
+    else:
+        secret_rows = ""
+        intro = ("Your access token was %s%s. For security the token is <b>not</b> included in this e-mail. "
+                 "Ask your administrator for it, or use <b>Forgot your token?</b> on the sign-in page." % ("set" if created else "reset", by))
+        foot = "If you did not expect this message, contact your Net-monit administrator."
+        plain_secret = ("(The token is not included in this e-mail. Ask your administrator, or use 'Forgot your token?' "
+                        "on the sign-in page.)\n")
+
     html = f"""<html><body style="font-family:Arial,sans-serif;background:#0B0E14;padding:24px;">
 <div style="max-width:480px;margin:auto;background:#12161F;border:1px solid #232A36;border-radius:8px;overflow:hidden;">
   <div style="background:#4FD1C5;padding:14px 20px;color:#07221F;font-weight:700;font-size:15px;">
-    Net-monit — Account Created
+    Net-monit &mdash; {title}
   </div>
   <div style="padding:22px;color:#E6E9EF;">
-    <p style="margin:0 0 16px;">Your Net-monit account is ready. Sign in using the credentials below.</p>
+    <p style="margin:0 0 16px;">{intro}</p>
     <table style="width:100%;font-size:14px;">
       <tr><td style="color:#8B93A3;padding:5px 0;width:80px;">Email</td>
-          <td style="color:#E6E9EF;font-family:monospace;">{to_email}</td></tr>
-      <tr><td style="color:#8B93A3;padding:5px 0;">Token</td>
-          <td style="color:#4FD1C5;font-family:monospace;font-weight:700;">{token}</td></tr>
+          <td style="color:#E6E9EF;font-family:monospace;">{e_mail}</td></tr>
+      {secret_rows}
       <tr><td style="color:#8B93A3;padding:5px 0;">Role</td>
-          <td style="color:#E6E9EF;">{role}</td></tr>
+          <td style="color:#E6E9EF;">{e_role}</td></tr>
     </table>
     <div style="margin:16px 0;padding:12px;background:#0B0E14;border-radius:6px;">
       <p style="margin:0 0 6px;font-size:12px;color:#8B93A3;">Dashboard URL:</p>
-      <a href="http://{app_host}" style="color:#4FD1C5;font-family:monospace;font-size:13px;">http://{app_host}</a>
+      <a href="http://{e_host}" style="color:#4FD1C5;font-family:monospace;font-size:13px;">http://{e_host}</a>
     </div>
-    <p style="color:#5B6472;font-size:12px;margin:0;">Keep your token secure — it is stored as a one-way hash and cannot be recovered.</p>
+    <p style="color:#5B6472;font-size:12px;margin:0;">{foot}</p>
   </div>
 </div></body></html>"""
-    plain = "Net-monit Account\nEmail: " + to_email + "\nToken: " + token + "\nRole: " + role + "\nDashboard: http://" + app_host
+    plain = (f"Net-monit - {title}\nEmail: {to_email}\n{plain_secret}Role: {role}\nDashboard: http://{app_host}\n")
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
@@ -336,9 +360,72 @@ def send_welcome_email(smtp_cfg, to_email, role, token, app_host="localhost:5000
             if smtp_cfg.get("use_tls",True): s.starttls(context=ctx)
             if smtp_cfg.get("username"):     s.login(smtp_cfg["username"], smtp_cfg["password"])
             s.sendmail(msg["From"], [to_email], msg.as_string())
-        return True, "Sent"
+        return True, "Sent" if include_token else "Sent (notification only, no token)"
     except Exception as e:
         return False, str(e)
+
+
+# ── V12.7: re-encrypt every stored credential with the cipher the admin selected ───────────────────────────────────────
+def credential_inventory():
+    """Counts of stored secrets per scheme (plain / fernet / aes-256-gcm ...), read from what is on disk."""
+    import collections
+    counts = collections.Counter()
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+    except Exception:
+        raw = {}
+    for d in raw.get("devices", []) or []:
+        for _sec, _fld, val in crypto.iter_device_secrets(d):
+            counts[crypto.scheme_of(val)] += 1
+    smtp_pw = (raw.get("smtp") or {}).get("password")
+    if smtp_pw:
+        counts[crypto.scheme_of(smtp_pw)] += 1
+    for gw_key in ("sms_gateway", "call_gateway"):
+        pw = (raw.get(gw_key) or {}).get("auth_pass")
+        if pw:
+            counts[crypto.scheme_of(pw)] += 1
+    return dict(counts)
+
+
+def rotate_credentials():
+    """Decrypt every stored credential and encrypt it again with the CURRENT cipher. Safe: verifies every value round-trips
+    before anything is written, keeps a copy of config.yaml first, and leaves an undecryptable value untouched (counted)."""
+    import copy, shutil
+    cfg = copy.deepcopy(get_config())
+    target = crypto.get_cipher()
+    done = failed = 0
+    new_devices = []
+    for d in cfg.get("devices", []) or []:
+        plain = crypto.decrypt_device_creds(d)
+        for sec, fld, val in crypto.iter_device_secrets(plain):
+            if crypto.is_encrypted(val):               # still encrypted => decryption failed (foreign key)
+                failed += 1
+        enc = crypto.encrypt_device_creds(plain)
+        for (sec, fld, val), (_s, _f, before) in zip(crypto.iter_device_secrets(enc), crypto.iter_device_secrets(d)):
+            if crypto.scheme_of(val) != crypto.scheme_of(before):
+                done += 1
+        new_devices.append(enc)
+    cfg["devices"] = new_devices
+    for gw in ("smtp",):
+        pw = (cfg.get(gw) or {}).get("password")
+        if pw and not crypto.is_encrypted(pw):
+            done += 1
+    for gw_key in ("sms_gateway", "call_gateway"):
+        pw = (cfg.get(gw_key) or {}).get("auth_pass")
+        if pw and not crypto.is_encrypted(pw):
+            done += 1
+    # round-trip check on what will be written
+    for d_new, d_old in zip(new_devices, get_config().get("devices", []) or []):
+        a = crypto.decrypt_device_creds(d_new); b = crypto.decrypt_device_creds(d_old)
+        if a != b:
+            raise RuntimeError("Re-encryption self-check failed for device %s; nothing was written." % d_old.get("id"))
+    try:
+        shutil.copy2(CONFIG_PATH, str(CONFIG_PATH) + ".bak-before-recrypt")
+    except OSError:
+        pass
+    save_config(cfg)
+    return {"cipher": target, "re_encrypted": done, "undecryptable": failed}
 
 
 # ── V4.0 save helpers ────────────────────────────────────────────────

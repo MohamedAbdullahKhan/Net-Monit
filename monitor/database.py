@@ -325,6 +325,7 @@ def init_db():
             """)
 
     conn.close()
+    _ensure_report_tables()
 
 
 # ============================================================
@@ -335,7 +336,7 @@ def purge_device(device_id):
         conn = get_connection()
         with conn:
             for tbl in ("device_status", "metric_history", "alert_state",
-                        "dashboard_tiles", "device_notify", "active_alerts"):
+                        "dashboard_tiles", "device_notify", "active_alerts", "metric_hourly", "poll_hourly"):
                 conn.execute(f"DELETE FROM {tbl} WHERE device_id=?", (device_id,))
         conn.close()
 
@@ -368,15 +369,83 @@ def get_all_device_status():
 # ============================================================
 # Metric history
 # ============================================================
+_last_purge = 0.0
+_HOURLY_KEEP_SEC = 400 * 86400          # V12.7: monthly / yearly reports need more than the 14 days metric_history keeps
+
+
 def record_metric(device_id, metric, value, state):
+    """Raw sample (kept 14 days, for the live graphs) + one hourly roll-up row (kept 400 days, for reports).
+    V12.7: the 14-day purge used to run as a full-table DELETE on EVERY insert; now at most once an hour."""
+    global _last_purge
+    now = time.time()
+    hour = int(now // 3600) * 3600
     with _lock:
         conn = get_connection()
         with conn:
             conn.execute(
                 "INSERT INTO metric_history (device_id,metric,value,state,ts) VALUES (?,?,?,?,?)",
-                (device_id, metric, value, state, time.time()))
-            conn.execute("DELETE FROM metric_history WHERE ts<?", (time.time() - 14 * 86400,))
+                (device_id, metric, value, state, now))
+            if isinstance(value, (int, float)):
+                conn.execute("""
+                    INSERT INTO metric_hourly (device_id, metric, hour_ts, n, sum_v, min_v, max_v, n_warn, n_crit, n_off)
+                    VALUES (?,?,?,1,?,?,?,?,?,?)
+                    ON CONFLICT(device_id, metric, hour_ts) DO UPDATE SET
+                        n=n+1, sum_v=sum_v+excluded.sum_v,
+                        min_v=MIN(min_v, excluded.min_v), max_v=MAX(max_v, excluded.max_v),
+                        n_warn=n_warn+excluded.n_warn, n_crit=n_crit+excluded.n_crit, n_off=n_off+excluded.n_off
+                """, (device_id, metric, hour, value, value, value,
+                      1 if state == "warning" else 0, 1 if state == "critical" else 0, 1 if state == "offline" else 0))
+            if now - _last_purge > 3600:
+                _last_purge = now
+                conn.execute("DELETE FROM metric_history WHERE ts<?", (now - 14 * 86400,))
+                conn.execute("DELETE FROM metric_hourly WHERE hour_ts<?", (now - _HOURLY_KEEP_SEC,))
+                conn.execute("DELETE FROM poll_hourly WHERE hour_ts<?", (now - _HOURLY_KEEP_SEC,))
         conn.close()
+
+
+def record_poll(device_id, status):
+    """One row per poll outcome per hour: gives real availability % and 'which devices were critical/offline' for reports."""
+    hour = int(time.time() // 3600) * 3600
+    col = {"ok": "n_ok", "warning": "n_warn", "critical": "n_crit", "offline": "n_off"}.get(status, "n_other")
+    with _lock:
+        conn = get_connection()
+        with conn:
+            conn.execute(f"""
+                INSERT INTO poll_hourly (device_id, hour_ts, n, {col}) VALUES (?,?,1,1)
+                ON CONFLICT(device_id, hour_ts) DO UPDATE SET n=n+1, {col}={col}+1
+            """, (device_id, hour))
+        conn.close()
+
+
+def _ensure_report_tables():
+    conn = get_connection()
+    with conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS metric_hourly (
+                device_id TEXT, metric TEXT, hour_ts INTEGER,
+                n INTEGER DEFAULT 0, sum_v REAL DEFAULT 0, min_v REAL, max_v REAL,
+                n_warn INTEGER DEFAULT 0, n_crit INTEGER DEFAULT 0, n_off INTEGER DEFAULT 0,
+                PRIMARY KEY (device_id, metric, hour_ts)
+            );
+            CREATE TABLE IF NOT EXISTS poll_hourly (
+                device_id TEXT, hour_ts INTEGER,
+                n INTEGER DEFAULT 0, n_ok INTEGER DEFAULT 0, n_warn INTEGER DEFAULT 0,
+                n_crit INTEGER DEFAULT 0, n_off INTEGER DEFAULT 0, n_other INTEGER DEFAULT 0,
+                PRIMARY KEY (device_id, hour_ts)
+            );
+            CREATE INDEX IF NOT EXISTS ix_metric_history_dm_ts ON metric_history (device_id, metric, ts);
+            CREATE INDEX IF NOT EXISTS ix_metric_history_ts ON metric_history (ts);
+            CREATE INDEX IF NOT EXISTS ix_alert_log_ts ON alert_log (ts);
+        """)
+        # One-time back-fill of the roll-up from the raw samples that already exist (up to 14 days).
+        if conn.execute("SELECT COUNT(*) FROM metric_hourly").fetchone()[0] == 0:
+            conn.execute("""
+                INSERT OR IGNORE INTO metric_hourly (device_id, metric, hour_ts, n, sum_v, min_v, max_v, n_warn, n_crit, n_off)
+                SELECT device_id, metric, CAST(ts/3600 AS INTEGER)*3600, COUNT(*), SUM(value), MIN(value), MAX(value),
+                       SUM(state='warning'), SUM(state='critical'), SUM(state='offline')
+                FROM metric_history WHERE value IS NOT NULL GROUP BY device_id, metric, CAST(ts/3600 AS INTEGER)
+            """)
+    conn.close()
 
 
 def get_metric_history(device_id, metric, since_seconds=3600):
