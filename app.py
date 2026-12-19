@@ -1,12 +1,12 @@
 # =============================================================================
-# Net-monit V12.4
+# Net-monit V14.0
 # Copyright (c) 2024-2026 Abdullah | Abdullah-InfoXtek.com
 # Contact: abuabdullah.be@outlook.com
 # Unauthorised copying, modification or distribution is strictly prohibited.
 # =============================================================================
 """
-app.py -- Net-monit V12.4
-Port   : 5050
+app.py -- Net-monit V14.0
+Port   : 5052
 Supports HTTP and HTTPS (set NETMON_SSL_CERT / NETMON_SSL_KEY env vars for HTTPS)
 """
 import json, logging, os, platform, re, secrets, time, warnings
@@ -56,8 +56,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("netmonit.app")
 
-APP_VERSION = "12.4"
-APP_PORT    = int(os.environ.get("NETMON_PORT", 5050))
+APP_VERSION = "14.0"
+APP_PORT    = int(os.environ.get("NETMON_PORT", 5052))
 SSL_CERT    = os.environ.get("NETMON_SSL_CERT", "")
 SSL_KEY     = os.environ.get("NETMON_SSL_KEY",  "")
 
@@ -758,6 +758,10 @@ def api_status():
         r["tile_position"]  = lay.get("position", 0)
         r["tile_hidden"]    = lay.get("hidden", False)
         r["tile_size"]      = lay.get("size", "normal")
+        r["tile_w_px"]      = lay.get("w_px")          # V12.10: free pixel size of the tile (None = preset / default width)
+        r["tile_h_px"]      = lay.get("h_px")
+        r["tile_grid_w"]    = lay.get("grid_w", 1)
+        r["tile_grid_h"]    = lay.get("grid_h", 1)
         r["tile_col"]       = lay.get("col", 0)
         r["tile_row"]       = lay.get("row", 0)
         if role != "admin":
@@ -850,6 +854,20 @@ def api_update_device(device_id):
     if err: return err
     device = request.get_json(force=True)
     device["id"] = device_id
+    # V12.7 fix: the edit form sends a blank password as "no password key" ("leave blank to keep encrypted"), but this route
+    # REPLACED the whole stored device, so every edit silently deleted the saved PowerShell/SSH/share password (and any key
+    # the form does not send). WinRM then ran with no credentials -> "access denied". Now: blank = keep, unknown keys kept.
+    _old = next((d for d in config_manager.get_config().get("devices", []) if d.get("id") == device_id), None)
+    if _old and "url_config" not in device:
+        for _sec in ("powershell", "ssh", "disk"):
+            _n, _o = device.get(_sec), _old.get(_sec)
+            if isinstance(_n, dict) and isinstance(_o, dict) and not _n.get("password") and _o.get("password"):
+                _n["password"] = _o["password"]
+        _FORM_OWNED = {"poll_interval_seconds", "metrics_enabled", "services_watch", "tasks_watch",
+                       "snmp", "powershell", "ssh", "disk"}
+        for _k, _v in _old.items():
+            if _k not in device and _k not in _FORM_OWNED:
+                device[_k] = _v
     cfg = config_manager.add_or_update_device(device)
     sched.reload_scheduler(cfg, poll_now={device_id})
     db.audit_log(_email(), "edit_device", device_id, "")
@@ -864,6 +882,27 @@ def api_delete_device(device_id):
     db.audit_log(_email(), "delete_device", device_id, "")
     return jsonify({"ok": True})
 
+
+
+def _metrics_detail(r):
+    """One readable line of everything a check returned (used by the device Test button)."""
+    parts = []
+    def f(k, label, unit="%"):
+        if r.get(k) is not None:
+            parts.append(f"{label}: {r[k]}{unit}")
+    f("latency_ms", "Latency", " ms"); f("packet_loss_pct", "Loss"); f("cpu_pct", "CPU"); f("memory_pct", "Memory")
+    for d in (r.get("disks") or []):
+        parts.append(f"Disk {d.get('drive')}: {d.get('used_pct')}%")
+    if not r.get("disks"):
+        f("disk_pct", "Disk")
+    f("bandwidth_pct", "Bandwidth")
+    if r.get("bandwidth_mbps") is not None:
+        parts.append(f"({r['bandwidth_mbps']} Mbit/s)")
+    if r.get("cpu_source"):
+        parts.append(f"[cpu via {r['cpu_source']}]")
+    for w in (r.get("warnings") or []):
+        parts.append("NOTE: " + str(w))
+    return "  |  ".join(parts) or "OK"
 
 @app.route("/api/devices/<device_id>/test", methods=["POST"])
 def api_test_device(device_id):
@@ -882,21 +921,26 @@ def api_test_device(device_id):
             ok = r.get("reachable",False)
             detail = f"Latency: {r.get('latency_ms','?')} ms, Loss: {r.get('packet_loss_pct','?')}%" if ok else r.get("error","No response")
         elif method == "powershell":
-            from monitor.checkers.powershell_check import check
+            from monitor.checkers import powershell_check as _pc
             from monitor import crypto
             pc = device.get("powershell",{})
-            r  = check(host, remote=pc.get("remote",False), use_winrm=pc.get("use_winrm",True),
-                       username=pc.get("username"), password=crypto.decrypt(pc.get("password","") or ""), timeout=20)
+            r  = _pc.check(host, remote=pc.get("remote",False), use_winrm=pc.get("use_winrm",True),
+                           username=pc.get("username"), password=crypto.decrypt(pc.get("password","") or ""), timeout=60,
+                           **_pc.conn_args(pc))
             ok = r.get("reachable",False)
-            detail = f"CPU: {r.get('cpu_pct','?')}%, Mem: {r.get('memory_pct','?')}%, Disk: {r.get('disk_pct','?')}%" if ok else r.get("error","PS check failed")
+            if ok:
+                _pc.add_ping_metrics(host, r)
+            detail = _metrics_detail(r) if ok else r.get("error","PS check failed")
         elif method == "ssh":
-            from monitor.checkers.ssh_check import check
+            from monitor.checkers import ssh_check as _sc, powershell_check as _pc
             from monitor import crypto
             sc = device.get("ssh",{})
-            r  = check(host, port=sc.get("port",22), username=sc.get("username","monitor"),
-                       password=crypto.decrypt(sc.get("password","") or ""), key_path=sc.get("key_path"))
+            r  = _sc.check(host, port=sc.get("port",22), username=sc.get("username","monitor"),
+                           password=crypto.decrypt(sc.get("password","") or ""), key_path=sc.get("key_path"))
             ok = r.get("reachable",False)
-            detail = f"CPU: {r.get('cpu_pct','?')}%, Mem: {r.get('memory_pct','?')}%" if ok else r.get("error","SSH failed")
+            if ok:
+                _pc.add_ping_metrics(host, r)
+            detail = _metrics_detail(r) if ok else r.get("error","SSH failed")
         elif method == "snmp":
             from monitor.checkers.snmp_check import check
             sc = device.get("snmp",{})
@@ -1856,11 +1900,13 @@ def api_add_user():
     if role not in ("admin","supervisor","user"):
         return jsonify({"error": "Role must be admin, supervisor, or user"}), 400
     auth.add_user(email, role, token)
-    db.audit_log(_email(),"add_user",email,f"role={role}")
+    send_plain = bool(body.get("send_token", False))     # V12.7: plain-text token is e-mailed ONLY when ticked
+    db.audit_log(_email(),"add_user",email,f"role={role}; token_emailed_in_plain_text={send_plain}")
     cfg      = config_manager.get_config()
     app_host = request.host or f"localhost:{APP_PORT}"
-    sent, msg = config_manager.send_welcome_email(cfg["smtp"],email,role,token,app_host)
-    return jsonify({"ok":True,"welcome_email_sent":sent,"welcome_email_msg":msg})
+    sent, msg = config_manager.send_welcome_email(cfg["smtp"],email,role,token,app_host,
+                                                  include_token=send_plain, action="created", actor=_email())
+    return jsonify({"ok":True,"welcome_email_sent":sent,"welcome_email_msg":msg,"token_included":send_plain and sent})
 
 @app.route("/api/admin/users/<int:user_id>/email", methods=["PUT"])
 def api_edit_user_email(user_id):
@@ -1892,12 +1938,14 @@ def api_reset_token(email):
     users = db.get_all_users()
     role  = next((u["role"] for u in users if u["email"]==email.lower()),"user")
     auth.add_user(email.lower(), role, token)
-    db.audit_log(_email(),"reset_token",email,"")
+    send_plain = bool(body.get("send_token", False))     # V12.7: plain-text token is e-mailed ONLY when ticked
+    db.audit_log(_email(),"reset_token",email,f"token_emailed_in_plain_text={send_plain}")
     cfg = config_manager.get_config()
     sent, msg = config_manager.send_welcome_email(
-        cfg["smtp"], email, role, token, request.host or f"localhost:{APP_PORT}"
+        cfg["smtp"], email, role, token, request.host or f"localhost:{APP_PORT}",
+        include_token=send_plain, action="reset", actor=_email()
     )
-    return jsonify({"ok":True,"welcome_email_sent":sent,"welcome_email_msg":msg})
+    return jsonify({"ok":True,"welcome_email_sent":sent,"welcome_email_msg":msg,"token_included":send_plain and sent})
 
 @app.route("/api/admin/users/<path:email>", methods=["DELETE"])
 def api_delete_user(email):
@@ -2036,6 +2084,150 @@ def traffic_page():
     if _is_view_only():
         return redirect("/")
     return render_template("traffic.html", active="traffic", version=APP_VERSION)
+
+
+
+# ── Reports (V12.7) ────────────────────────────────────────────
+from monitor import reports as _reports                                          # noqa: E402
+
+def _reports_guard():
+    """Admin and Supervisor may build/download reports; the View role may not."""
+    if not _is_logged_in():
+        return jsonify({"error": "Login required"}), 401
+    if _is_view_only():
+        return jsonify({"error": "Your role cannot use reports"}), 403
+    return None
+
+def _report_args(src):
+    g = (lambda k, d=None: src.get(k, d))
+    ids = g("devices") or []
+    sts = g("statuses") or []
+    if isinstance(ids, str):  ids = [x for x in ids.split(",") if x]
+    if isinstance(sts, str):  sts = [x for x in sts.split(",") if x]
+    return dict(period=g("period", "weekly"), start=g("start"), end=g("end"), device_ids=ids, statuses=sts,
+                status_mode=g("status_mode", "period"))
+
+@app.route("/reports")
+def reports_page():
+    if _is_view_only():
+        return redirect("/")
+    return render_template("reports.html", active="reports", version=APP_VERSION)
+
+@app.route("/api/reports/options")
+def api_reports_options():
+    err = _reports_guard()
+    if err: return err
+    cfg = config_manager.get_config()
+    return jsonify({"devices": [{"id": d["id"], "name": d.get("name", d["id"]), "type": d.get("type", ""), "method": d.get("method", "")}
+                                for d in cfg.get("devices", [])],
+                    "statuses": list(_reports.STATUSES), "periods": list(_reports.PERIOD_DAYS) + ["custom"]})
+
+@app.route("/api/reports/preview", methods=["POST"])
+def api_reports_preview():
+    err = _reports_guard()
+    if err: return err
+    try:
+        rep = _reports.build_report(**_report_args(request.get_json(force=True) or {}))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    rep["alerts"] = rep["alerts"][:200]
+    return jsonify(rep)
+
+@app.route("/api/reports/download")
+def api_reports_download():
+    err = _reports_guard()
+    if err: return err
+    fmt = (request.args.get("format") or "pdf").lower()
+    if fmt not in ("pdf", "csv"):
+        return jsonify({"error": "format must be pdf or csv"}), 400
+    try:
+        rep = _reports.build_report(**_report_args(request.args))
+        data = _reports.to_pdf(rep) if fmt == "pdf" else _reports.to_csv(rep)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    db.audit_log(_email(), "download_report", rep["period"], f"{fmt}; devices={rep['summary']['devices']}")
+    return Response(data, mimetype="application/pdf" if fmt == "pdf" else "text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{_reports.filename(rep, fmt)}"', "Cache-Control": "no-store"})
+
+@app.route("/api/reports/schedule", methods=["GET"])
+def api_reports_schedule_get():
+    err = _reports_guard()
+    if err: return err
+    sch = _reports.get_schedule()
+    smtp = config_manager.get_config().get("smtp", {})
+    sch["next_run"] = _reports.next_run(sch) if sch.get("enabled") else ""
+    sch["smtp_enabled"] = bool(smtp.get("enabled"))
+    sch["default_recipients"] = list(dict.fromkeys((smtp.get("admin_emails") or []) + (smtp.get("manager_emails") or [])))
+    return jsonify(sch)
+
+@app.route("/api/reports/schedule", methods=["PUT"])
+def api_reports_schedule_put():
+    err = _require_admin()
+    if err: return err
+    try:
+        sch = _reports.save_schedule(request.get_json(force=True) or {})
+    except (ValueError, TypeError) as e:
+        return jsonify({"error": str(e)}), 400
+    db.audit_log(_email(), "report_schedule", sch["frequency"], f"enabled={sch['enabled']}")
+    return jsonify({"ok": True, "schedule": sch})
+
+@app.route("/api/reports/schedule/send-now", methods=["POST"])
+def api_reports_send_now():
+    err = _require_admin()
+    if err: return err
+    ok, msg = _reports.run_schedule_now()
+    db.audit_log(_email(), "report_send_now", "", "OK" if ok else "FAILED")
+    return jsonify({"ok": ok, "message": msg}), (200 if ok else 502)
+
+
+# ── Credential security (V12.7) ────────────────────────────────
+@app.route("/api/admin/security/crypto", methods=["GET"])
+def api_security_get():
+    err = _require_admin()
+    if err: return err
+    from monitor import crypto
+    cur_c, cur_h = crypto.get_cipher(), auth.current_hash_scheme()
+    users = {}
+    for u in db.get_all_users():
+        sc = auth.hash_scheme_of(u.get("token_hash") or "")
+        users[sc] = users.get(sc, 0) + 1
+    return jsonify({
+        "cipher": {"current": cur_c, "label": crypto.CIPHERS[cur_c]["label"],
+                   "options": [{"id": k, "label": v["label"], "desc": v["desc"], "recommended": bool(v.get("recommended")),
+                                "available": crypto.cipher_available(k)} for k, v in crypto.CIPHERS.items()]},
+        "hash": {"current": cur_h, "label": auth.HASH_SCHEMES[cur_h]["label"],
+                 "options": [{"id": k, "label": v["label"], "desc": v["desc"], "recommended": bool(v.get("recommended")),
+                              "available": auth.hash_scheme_available(k)} for k, v in auth.HASH_SCHEMES.items()]},
+        "stored_secrets": config_manager.credential_inventory(),
+        "token_hashes": users,
+        "key_file": crypto.key_info(),
+        "applies_to": {"encrypted_reversible": ["PowerShell password", "SSH password", "Shared-folder password", "SMTP password",
+                                                  "SMS gateway password", "Call gateway password"],
+                       "hashed_one_way": ["Admin / supervisor / view access tokens"]},
+    })
+
+@app.route("/api/admin/security/crypto", methods=["POST"])
+def api_security_set():
+    err = _require_admin()
+    if err: return err
+    from monitor import crypto
+    body = request.get_json(force=True) or {}
+    out = {"ok": True}
+    try:
+        if body.get("cipher"):
+            if body["cipher"] != crypto.get_cipher() or body.get("re_encrypt"):
+                crypto.set_cipher(body["cipher"])
+                out["rotation"] = config_manager.rotate_credentials()
+                db.audit_log(_email(), "set_cipher", body["cipher"], json.dumps(out["rotation"]))
+        if body.get("hash"):
+            if body["hash"] != auth.current_hash_scheme():
+                auth.set_hash_scheme(body["hash"])
+                db.audit_log(_email(), "set_token_hash", body["hash"], "")
+                out["hash_note"] = ("New and reset tokens use it immediately; every existing account moves to it the next time that "
+                                    "user signs in (a one-way hash cannot be converted without the plain token).")
+    except (ValueError, RuntimeError) as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(out)
 
 
 from monitor.traffic import api as _traffic_api                                  # noqa: E402  (routes /api/traffic/*)
@@ -2512,6 +2704,15 @@ def initialize():
     auth.seed_default_admin_if_empty()
     license_manager.refresh()
     cfg = config_manager.load_config()
+    try:                                  # V12.7: bring every stored credential onto the selected cipher (legacy Fernet -> AES-256-GCM)
+        from monitor import crypto as _cr
+        inv = config_manager.credential_inventory()
+        if any(k != _cr.get_cipher() for k in inv):
+            r = config_manager.rotate_credentials()
+            log.info("Credentials re-encrypted with %s: %s", r["cipher"], r)
+            cfg = config_manager.load_config()
+    except Exception as _e:
+        log.error("Credential re-encryption skipped: %s", _e)
     sched.start_scheduler(cfg)
     traffic_startup()
     state = license_manager.state

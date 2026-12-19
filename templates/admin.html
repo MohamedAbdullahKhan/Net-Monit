@@ -22,6 +22,7 @@
     <button class="atab" data-tab="groups">📋 Email Groups</button>
     <button class="atab" data-tab="audit">📜 Audit Log</button>
     <button class="atab" data-tab="system">⚙ System</button>
+    <button class="atab" data-tab="security">🔐 Credential security</button>
     <button class="atab" data-tab="backup">💾 Backup &amp; Restore</button>
   </div>
 
@@ -44,7 +45,7 @@
           </select></div>
       </div>
       <div class="field" style="margin-top:10px;">
-        <label>Access Token <span style="color:var(--text-muted);font-size:11px">(sent to user — stored as hash)</span></label>
+        <label>Access Token <span style="color:var(--text-muted);font-size:11px">(stored only as a salted hash)</span></label>
         <div style="display:flex;gap:8px;">
           <input id="au-token" type="text" placeholder="Min 8 chars, upper+lower+number" style="flex:1;">
           <button class="btn secondary small" onclick="adminGenToken()">🎲 Generate</button>
@@ -54,8 +55,14 @@
         </div>
         <div id="au-strength-hint" style="font-size:11px;margin-top:3px;color:var(--text-muted);"></div>
       </div>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;font-size:13px;cursor:pointer;">
+        <input type="checkbox" id="au-send-plain" style="margin-top:3px;">
+        <span><b>E-mail the token to the user in plain text</b><br>
+          <span style="color:var(--text-muted);font-size:11.5px;">Unticked (default, safer): the user only gets a notification that the account exists and must get the token from you.
+          Ticked: the e-mail contains the token itself.</span></span>
+      </label>
       <div style="display:flex;gap:10px;margin-top:14px;align-items:center;">
-        <button class="btn primary" onclick="adminAddUser()">Add user &amp; send welcome email</button>
+        <button class="btn primary" onclick="adminAddUser()">Add user &amp; send e-mail</button>
         <span id="au-status" style="font-size:13px;"></span>
       </div>
     </div>
@@ -163,9 +170,9 @@
       <div id="admin-sys-info">Loading…</div>
     </div>
     <div class="card" style="margin-top:16px;">
-      <h2 class="card-title">About Net-monit V12.4</h2>
+      <h2 class="card-title">About Net-monit V14.0</h2>
       <p style="font-size:13px;color:var(--text-secondary);line-height:1.7;">
-        Net-monit V12.4 is a production-grade, self-hosted network and server monitoring platform.
+        Net-monit V14.0 is a production-grade, self-hosted network and server monitoring platform.
         Monitor ping latency, packet loss, CPU, memory, disk, bandwidth and more across
         your entire infrastructure. Receive email alerts with configurable thresholds and
         multi-level escalation routing.
@@ -217,6 +224,43 @@
   </div>
 
   <!-- ═══ TAB: BACKUP & RESTORE (V8.4) ═══ -->
+  <div id="at-security" class="atab-panel">
+    <div class="card"><div class="sec-page" style="padding:22px;">
+      <div>
+        <h2 class="card-title" style="margin:0 0 8px;">Credential security</h2>
+        <p class="sec-lead">Net-monit protects two different kinds of secret, with two different tools.
+          <b>Passwords it must send to other systems</b> (PowerShell, SSH, shared folders, SMTP, SMS and call gateways) are stored with
+          <b>reversible authenticated encryption</b> &mdash; a hash cannot be used, because Net-monit has to type the real password into the other system.
+          <b>Access tokens</b> (what people type to sign in) are stored only as a <b>salted one-way hash</b> and can never be read back.
+          Only an Admin can see or change this page.</p>
+      </div>
+
+      <div class="sec-stats" id="sec-stats"></div>
+
+      <section class="sec-panel">
+        <header><h3>1 &middot; Encryption for stored passwords</h3>
+          <p>Applies to every device password, the SMTP password and the SMS / call gateway passwords. Choosing a cipher re-encrypts everything stored, immediately.</p></header>
+        <div class="sec-opts" id="sec-cipher-opts"></div>
+        <div class="sec-foot"><button class="btn primary" id="btn-sec-cipher" type="button">Apply cipher &amp; re-encrypt everything now</button>
+          <span class="st" id="sec-cipher-status"></span></div>
+      </section>
+
+      <section class="sec-panel">
+        <header><h3>2 &middot; Hash for access tokens</h3>
+          <p>New and reset tokens use the selected hash at once. Existing accounts move to it automatically the next time each user signs in
+             (a one-way hash cannot be converted without the plain token).</p></header>
+        <div class="sec-opts" id="sec-hash-opts"></div>
+        <div class="sec-foot"><button class="btn primary" id="btn-sec-hash" type="button">Apply token hash</button>
+          <span class="st" id="sec-hash-status"></span></div>
+      </section>
+
+      <div class="sec-note"><b>Protect the key.</b> The encryption key is the file <code id="sec-keypath"></code> on this server, next to the data.
+        Anyone who can read both that file and <code>config.yaml</code> can decrypt the stored passwords. Restrict the install folder to
+        Administrators and the service account (Windows: folder &rarr; Properties &rarr; Security), and keep a separate backup of the key &mdash;
+        without it the stored passwords cannot be recovered and would have to be typed again.</div>
+    </div></div>
+  </div>
+
   <div id="at-backup" class="atab-panel">
     <div class="card">
       <h2 class="card-title">Export configuration</h2>

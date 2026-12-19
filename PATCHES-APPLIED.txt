@@ -1,4 +1,5 @@
-Net-monit V12.4 (full release)
+Net-monit V14.0 (full release)
 
-Contains: V11.3 patches 01-08, V12.0 Traffic Analyzer, V12.2 (port 5050, Npcap helper, port checks) and all V12.4 fixes.
-No patches are applied on top of V12.4 yet.
+Contains: V11.3 patches 01-08, V12.0 Traffic Analyzer, V12.2 (port 5050), V12.4 fixes, the V12.6 WAN speed-test Referer fix,
+the V12.7 - V12.10 fixes, V13.0 (measured tile metric layout, upgrader fix) and V14.0 (per-metric Alerts window, Edit Layout save fix).
+No patches are applied on top of V14.0 yet.

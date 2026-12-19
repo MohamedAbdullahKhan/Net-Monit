@@ -1,16 +1,16 @@
 # =============================================================================
-# Net-monit V12.4 -- Windows Service Manager
+# Net-monit V12.7 -- Windows Service Manager
 # Copyright (c) 2024-2026 Abdullah | Abdullah-InfoXtek.com
 # Contact: abuabdullah.be@outlook.com
-# Dashboard: http://localhost:5050  (default port — can be overridden)
+# Dashboard: http://localhost:5052  (default port — can be overridden)
 # =============================================================================
 """
-install_service.py  --  Net-monit V12.4
+install_service.py  --  Net-monit V14.0
 
 Port and service name are read from environment variables so the setup
 wizard can pass user-chosen values without modifying this file:
-    NETMON_PORT      default 5050
-    NETMON_SVC_NAME  default Net_Monit_V124
+    NETMON_PORT      default 5052
+    NETMON_SVC_NAME  default Net_Monit_V140
 
 Usage (run as Administrator from the install directory):
     python install_service.py install
@@ -33,10 +33,10 @@ for _n, _mode in (("stdin", "r"), ("stdout", "w"), ("stderr", "w")):
         except Exception:
             pass
 
-APP_VERSION  = "12.4"
+APP_VERSION  = "14.0"
 # --- Read from env so wizard can override without changing this file ---
-APP_PORT     = int(os.environ.get("NETMON_PORT",     5050))
-SVC_NAME     = os.environ.get("NETMON_SVC_NAME",     "Net_Monit_V124")
+APP_PORT     = int(os.environ.get("NETMON_PORT",     5052))
+SVC_NAME     = os.environ.get("NETMON_SVC_NAME",     "Net_Monit_V140")
 SVC_DISPLAY  = os.environ.get("NETMON_SVC_DISPLAY",  f"Net-monit V{APP_VERSION} Network Monitor")
 # -----------------------------------------------------------------------
 SVC_DESC     = f"Net-monit V{APP_VERSION} dashboard at http://localhost:{APP_PORT}"

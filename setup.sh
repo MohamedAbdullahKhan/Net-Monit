@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Net-monit V12.4 -- Linux Setup Script
+# Net-monit V14.0 -- Linux Setup Script
 # Copyright (c) 2024-2026 Abdullah | Abdullah-InfoXtek.com
 # Contact: abuabdullah.be@outlook.com
-# Usage: sudo bash setup.sh [--port 5050] [--path /opt/netmonit-v124] [--svc netmonit-v124]
+# Usage: sudo bash setup.sh [--port 5052] [--path /opt/netmonit-v140] [--svc netmonit-v140]
 # =============================================================================
 set -euo pipefail
 
-APP_VER="V12.4"
-DEFAULT_PORT=5050
-DEFAULT_PATH="/opt/netmonit-v124"
-DEFAULT_SVC="netmonit-v124"
+APP_VER="V14.0"
+DEFAULT_PORT=5052
+DEFAULT_PATH="/opt/netmonit-v140"
+DEFAULT_SVC="netmonit-v140"
 SVC_USER="netmonit"
 
 GREEN="\033[0;32m"; YELLOW="\033[0;33m"; RED="\033[0;31m"
@@ -27,7 +27,7 @@ while [[ $# -gt 0 ]]; do
         --port) PORT="$2"; shift 2 ;;
         --path) INSTALL_PATH="$2"; shift 2 ;;
         --svc)  SVC_NAME="$2"; shift 2 ;;
-        --help) echo "Usage: sudo bash setup.sh [--port 5050] [--path /opt/netmonit-v124] [--svc netmonit-v124]"; exit 0 ;;
+        --help) echo "Usage: sudo bash setup.sh [--port 5052] [--path /opt/netmonit-v140] [--svc netmonit-v140]"; exit 0 ;;
         *) shift ;;
     esac
 done

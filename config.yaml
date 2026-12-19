@@ -33,4 +33,97 @@ defaults:
     bandwidth_pct:
       warning: 70
       critical: 90
-devices: []
+  offline_retries: 2
+  offline_retry_delay_sec: 3
+  offline_confirm_polls: 2
+devices:
+- id: fw1
+  name: FW1
+  host: 10.0.0.1
+  type: firewall
+  method: snmp
+  poll_interval_seconds: 30
+- id: fw2
+  name: FW2
+  host: 10.0.0.2
+  type: firewall
+  method: snmp
+  poll_interval_seconds: 30
+- id: fw3
+  name: FW3
+  host: 10.0.0.3
+  type: firewall
+  method: ping
+  poll_interval_seconds: 30
+- id: sw1
+  name: SW1
+  host: 10.0.0.4
+  type: switch
+  method: snmp
+  poll_interval_seconds: 30
+- id: sw2
+  name: SW2
+  host: 10.0.0.5
+  type: switch
+  method: snmp
+  poll_interval_seconds: 30
+- id: ap1
+  name: AP1
+  host: 10.0.0.6
+  type: wireless
+  method: ping
+  poll_interval_seconds: 30
+- id: ap2
+  name: AP2
+  host: 10.0.0.7
+  type: wireless
+  method: ping
+  poll_interval_seconds: 30
+- id: ws1
+  name: WS1
+  host: 10.0.0.8
+  type: windows
+  method: powershell
+  poll_interval_seconds: 30
+- id: ws2
+  name: WS2
+  host: 10.0.0.9
+  type: windows
+  method: powershell
+  poll_interval_seconds: 30
+- id: lx1
+  name: LX1
+  host: 10.0.0.10
+  type: linux
+  method: ssh
+  poll_interval_seconds: 30
+- id: site1
+  name: SITE1
+  host: https://site1.example
+  type: other
+  method: url
+  poll_interval_seconds: 30
+- id: site2
+  name: SITE2
+  host: https://site2.example
+  type: other
+  method: url
+  poll_interval_seconds: 30
+scoped_thresholds:
+  type:
+    switch:
+      cpu_pct:
+        critical: 80
+        enabled: true
+        warning: 55
+  method:
+    ssh:
+      cpu_pct:
+        critical: 80
+        enabled: true
+        warning: 55
+global_thresholds:
+  response_ms:
+    critical: 2500
+    enabled: true
+    warning: 900

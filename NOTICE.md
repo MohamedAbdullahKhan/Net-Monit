@@ -1,4 +1,4 @@
-# Third-party notices (Net-monit V12.4)
+# Third-party notices (Net-monit V14.0)
 
 **Sniffnet** (https://github.com/GyulyVGC/sniffnet), version 1.5.1, Copyright (c) 2022 Giuliano Bellini, dual-licensed MIT / Apache-2.0
 (texts in `licenses/`). The Traffic Analyzer is a Python re-implementation of Sniffnet's analysis logic (connection accounting, direction

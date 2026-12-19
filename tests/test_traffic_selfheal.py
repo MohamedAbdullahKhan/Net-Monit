@@ -1,4 +1,4 @@
-"""V12.4: a capture that died must not block Start, the page must be able to see it, Reset must clear everything."""
+"""V12.6: a capture that died must not block Start, the page must be able to see it, Reset must clear everything."""
 import os, sys, re, time, unittest, tempfile
 TMP = tempfile.mkdtemp(); os.environ["NETMON_DATA_DIR"] = TMP
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

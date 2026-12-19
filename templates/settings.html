@@ -432,9 +432,14 @@
           <div id="su-token-bar" style="height:4px;width:0;transition:width .3s,background .3s;border-radius:3px;"></div>
         </div>
         <div id="su-token-hint" style="font-size:11px;margin-top:3px;color:var(--text-muted);"></div>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="su-send-plain" style="margin-top:3px;width:auto;">
+          <span><b>E-mail the token to the user in plain text</b><br>
+            <span style="color:var(--text-muted);font-size:11.5px;">Unticked (default, safer): the user only gets a notification and must get the token from you. Ticked: the e-mail contains the token.</span></span>
+        </label>
       </div>
       <div style="display:flex;gap:10px;margin-top:12px;align-items:center;">
-        <button class="btn primary" onclick="suAddUser()">Add user &amp; send welcome email</button>
+        <button class="btn primary" onclick="suAddUser()">Add user &amp; send e-mail</button>
         <span id="su-status" style="font-size:13px;"></span>
       </div>
     </div>
@@ -742,7 +747,7 @@
       </div>
 
       <div style="text-align:center;font-size:12px;color:var(--text-muted);padding:8px 0 20px;">
-        Net-monit V12.4 · Copyright © 2024–2026 Abdullah | Abdullah-InfoXtek.com &middot;
+        Net-monit V14.0 · Copyright © 2024–2026 Abdullah | Abdullah-InfoXtek.com &middot;
         <a href="mailto:abuabdullah.be@outlook.com" style="color:var(--text-muted);">abuabdullah.be@outlook.com</a>
       </div>
     </div>
@@ -811,7 +816,7 @@
       </div>
 
       <div style="text-align:center;font-size:12px;color:var(--text-muted);padding:20px 0;">
-        Net-monit V12.4 · Copyright © 2024–2026 Abdullah | Abdullah-InfoXtek.com
+        Net-monit V14.0 · Copyright © 2024–2026 Abdullah | Abdullah-InfoXtek.com
       </div>
     </div>
   </div>

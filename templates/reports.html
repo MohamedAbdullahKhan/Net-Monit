@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Reports</h1>
+    <p class="page-sub">Weekly, monthly, yearly or custom-period reports for all devices or a selection, filtered by status, as PDF or CSV. A weekly report is e-mailed automatically (change it below).</p>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:18px;">
+  <h2 class="card-title" style="padding:14px 22px 6px;">Build a report</h2>
+  <div style="padding:0 22px 18px;">
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;">
+      <div><label class="rp-l">Period</label>
+        <select id="rp-period" class="rp-i">
+          <option value="daily">Daily (last 24 hours)</option>
+          <option value="weekly" selected>Weekly (last 7 days)</option>
+          <option value="monthly">Monthly (last 30 days)</option>
+          <option value="yearly">Yearly (last 365 days)</option>
+          <option value="custom">Custom dates…</option>
+        </select></div>
+      <div id="rp-custom" style="display:none;gap:10px;align-items:flex-end;">
+        <div><label class="rp-l">From</label><input type="date" id="rp-start" class="rp-i"></div>
+        <div><label class="rp-l">To</label><input type="date" id="rp-end" class="rp-i"></div>
+      </div>
+      <div><label class="rp-l">Status</label>
+        <div style="display:flex;gap:10px;font-size:13px;flex-wrap:wrap;padding:6px 0;">
+          <label><input type="checkbox" class="rp-st" value="ok"> Healthy</label>
+          <label><input type="checkbox" class="rp-st" value="warning"> Warning</label>
+          <label><input type="checkbox" class="rp-st" value="critical"> Critical</label>
+          <label><input type="checkbox" class="rp-st" value="offline"> Offline</label>
+        </div></div>
+      <div><label class="rp-l">Status means</label>
+        <select id="rp-smode" class="rp-i">
+          <option value="period">had this status at any time in the period</option>
+          <option value="current">has this status right now</option>
+        </select></div>
+    </div>
+    <p style="font-size:11.5px;color:var(--text-muted);margin:4px 0 10px;">No status ticked = every status.</p>
+
+    <label class="rp-l">Devices <span style="font-weight:400;color:var(--text-muted);">(none ticked = all devices)</span></label>
+    <div style="display:flex;gap:8px;margin:4px 0;">
+      <input id="rp-search" class="rp-i" placeholder="Search devices…" style="flex:1;max-width:320px;">
+      <button class="btn secondary small" id="rp-all" type="button">Tick all shown</button>
+      <button class="btn secondary small" id="rp-none" type="button">Clear</button>
+    </div>
+    <div id="rp-devs" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:8px 10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:4px 14px;font-size:13px;"></div>
+
+    <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;align-items:center;">
+      <button class="btn primary" id="rp-preview" type="button">Preview</button>
+      <button class="btn secondary" id="rp-pdf" type="button">⬇ Download PDF</button>
+      <button class="btn secondary" id="rp-csv" type="button">⬇ Download CSV</button>
+      <span id="rp-msg" style="font-size:13px;"></span>
+    </div>
+  </div>
+</div>
+
+<div class="card" id="rp-result" style="margin-bottom:18px;display:none;">
+  <h2 class="card-title" style="padding:14px 22px 6px;">Preview</h2>
+  <div style="padding:0 22px 18px;">
+    <div id="rp-note" style="font-size:12.5px;color:#F2B84B;margin-bottom:8px;"></div>
+    <div id="rp-sum" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;"></div>
+    <div style="overflow-x:auto;"><table class="data-table" id="rp-table"></table></div>
+    <h3 style="font-size:14px;margin:16px 0 6px;">Disk capacity (latest reading)</h3>
+    <div style="overflow-x:auto;"><table class="data-table" id="rp-disks"></table></div>
+    <h3 style="font-size:14px;margin:16px 0 6px;">Alerts in the period <span id="rp-acount" style="color:var(--text-muted);font-weight:400;"></span></h3>
+    <div style="overflow-x:auto;"><table class="data-table" id="rp-atable"></table></div>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:18px;">
+  <h2 class="card-title" style="padding:14px 22px 6px;">Automatic report by e-mail</h2>
+  <div style="padding:0 22px 18px;">
+    <label style="display:flex;gap:8px;align-items:center;font-size:14px;margin-bottom:12px;"><input type="checkbox" id="sc-enabled"> <b>Send a report automatically</b> (on by default, weekly)</label>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;">
+      <div><label class="rp-l">How often</label>
+        <select id="sc-freq" class="rp-i"><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select></div>
+      <div id="sc-wd-wrap"><label class="rp-l">Day of week</label>
+        <select id="sc-wd" class="rp-i"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></div>
+      <div id="sc-dom-wrap" style="display:none;"><label class="rp-l">Day of month (1-28)</label><input type="number" id="sc-dom" min="1" max="28" class="rp-i" style="width:90px;"></div>
+      <div><label class="rp-l">At hour (server time)</label><input type="number" id="sc-hour" min="0" max="23" class="rp-i" style="width:90px;"></div>
+      <div><label class="rp-l">Attach</label>
+        <div style="display:flex;gap:12px;font-size:13px;padding:6px 0;"><label><input type="checkbox" id="sc-pdf"> PDF</label><label><input type="checkbox" id="sc-csv"> CSV</label></div></div>
+    </div>
+    <div style="margin-top:10px;"><label class="rp-l">Recipients <span style="font-weight:400;color:var(--text-muted);">(one per line; empty = the admin + manager e-mails from Settings)</span></label>
+      <textarea id="sc-rec" rows="3" class="rp-i" style="width:100%;max-width:520px;"></textarea></div>
+    <p style="font-size:12px;color:var(--text-muted);margin:8px 0;">Scope of the automatic report: <b id="sc-scope"></b>
+      <button class="btn secondary small" id="sc-use" type="button" style="margin-left:8px;">Use the devices &amp; statuses ticked above</button></p>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+      <button class="btn primary" id="sc-save" type="button">Save schedule</button>
+      <button class="btn secondary" id="sc-now" type="button">Send one now</button>
+      <span id="sc-msg" style="font-size:13px;"></span></div>
+    <p id="sc-info" style="font-size:12px;color:var(--text-muted);margin-top:10px;"></p>
+  </div>
+</div>
+<style>.rp-l{display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;}.rp-i{background:var(--bg-input,var(--bg-hover));color:var(--text-primary);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px;}</style>
+{% endblock %}
+{% block scripts %}<script src="/static/js/reports.js"></script>{% endblock %}
